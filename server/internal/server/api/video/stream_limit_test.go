@@ -90,16 +90,38 @@ func (f *mediaLimitFixture) request(ctx context.Context, method, user, path stri
 	return req
 }
 
+// signedRequest comes from addr without a session, as a webhook receiver's
+// download does.
+func signedRequest(ctx context.Context, method, addr, path string) *http.Request {
+	req := httptest.NewRequestWithContext(ctx, method, path, nil)
+	req.RemoteAddr = addr
+	return req
+}
+
 // hold returns once the handler is writing the body to a paused player.
 // disconnect returns once the handler has finished.
 func (f *mediaLimitFixture) hold(t *testing.T, user, path string) (disconnect func()) {
+	t.Helper()
+	return f.holdRequest(t, user, path, func(ctx context.Context) *http.Request {
+		return f.request(ctx, http.MethodGet, user, path)
+	})
+}
+
+func (f *mediaLimitFixture) holdSigned(t *testing.T, addr, path string) (disconnect func()) {
+	t.Helper()
+	return f.holdRequest(t, addr, path, func(ctx context.Context) *http.Request {
+		return signedRequest(ctx, http.MethodGet, addr, path)
+	})
+}
+
+func (f *mediaLimitFixture) holdRequest(t *testing.T, user, path string, request func(context.Context) *http.Request) (disconnect func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	player := &pausedPlayer{ctx: ctx, header: make(http.Header), writing: make(chan struct{})}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		f.h.ServeHTTP(player, f.request(ctx, http.MethodGet, user, path))
+		f.h.ServeHTTP(player, request(ctx))
 	}()
 	select {
 	case <-player.writing:
@@ -121,6 +143,13 @@ func (f *mediaLimitFixture) status(t *testing.T, method, user, path string) int 
 	t.Helper()
 	rec := httptest.NewRecorder()
 	f.h.ServeHTTP(rec, f.request(t.Context(), method, user, path))
+	return rec.Code
+}
+
+func (f *mediaLimitFixture) signedStatus(t *testing.T, addr, path string) int {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	f.h.ServeHTTP(rec, signedRequest(t.Context(), http.MethodGet, addr, path))
 	return rec.Code
 }
 
@@ -172,24 +201,40 @@ func TestMediaStreamsAreCappedServerWide(t *testing.T) {
 	for i := range maxMediaStreams {
 		streams = append(streams, f.hold(t, fmt.Sprintf("viewer-%d", i/maxMediaStreamsPerClient), partStream))
 	}
-	for _, path := range []string{partStream, f.signedPath(t, 1)} {
-		if got := f.status(t, http.MethodGet, "newcomer", path); got != http.StatusServiceUnavailable {
-			t.Fatalf("GET %s past the server cap: status %d, want 503", path, got)
-		}
+	if got := f.status(t, http.MethodGet, "newcomer", partStream); got != http.StatusServiceUnavailable {
+		t.Fatalf("GET %s past the server cap: status %d, want 503", partStream, got)
 	}
+	// Signed downloads have their own pool, so full viewer streams leave it open.
+	f.holdSigned(t, "198.51.100.1:4000", f.signedPath(t, 1))
 	streams[len(streams)-1]()
 	f.hold(t, "newcomer", partStream)
 }
 
-func TestSignedDownloadsAreCappedPerPart(t *testing.T) {
+func TestSignedDownloadsAreCappedPerRequester(t *testing.T) {
 	f := newMediaLimitFixture(t)
-	part1 := f.signedPath(t, 1)
-	for range maxMediaStreamsPerClient {
-		f.hold(t, "", part1)
+	const receiver = "198.51.100.1"
+	// A requester is capped across every part its URLs authorize.
+	for i := range maxSignedStreamsPerClient {
+		f.holdSigned(t, fmt.Sprintf("%s:%d", receiver, 4000+i), f.signedPath(t, int32(1+i%2)))
 	}
-	if got := f.status(t, http.MethodGet, "", part1); got != http.StatusTooManyRequests {
-		t.Fatalf("signed download past the part cap: status %d, want 429", got)
+	for _, part := range []int32{1, 2} {
+		if got := f.signedStatus(t, receiver+":5000", f.signedPath(t, part)); got != http.StatusTooManyRequests {
+			t.Fatalf("signed download of part %d past the requester cap: status %d, want 429", part, got)
+		}
 	}
-	f.hold(t, "", f.signedPath(t, 2))
+	f.holdSigned(t, "198.51.100.2:4000", f.signedPath(t, 1))
 	f.hold(t, "alice", partStream)
+}
+
+func TestSignedDownloadsCannotStarveViewers(t *testing.T) {
+	f := newMediaLimitFixture(t)
+	for i := range maxSignedStreams {
+		f.holdSigned(t, fmt.Sprintf("198.51.100.%d:4000", i/maxSignedStreamsPerClient), f.signedPath(t, 1))
+	}
+	if got := f.signedStatus(t, "203.0.113.1:4000", f.signedPath(t, 1)); got != http.StatusServiceUnavailable {
+		t.Fatalf("signed download past the signed pool: status %d, want 503", got)
+	}
+	for i := range maxMediaStreamsPerClient {
+		f.hold(t, fmt.Sprintf("viewer-%d", i), playbackStream)
+	}
 }

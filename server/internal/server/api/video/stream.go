@@ -66,6 +66,10 @@ const (
 const (
 	maxMediaStreamsPerClient = 16
 	maxMediaStreams          = 256
+	// Signed downloads serve webhook receivers rather than viewers, so they
+	// draw from their own pool and can never take a viewer's stream.
+	maxSignedStreamsPerClient = 16
+	maxSignedStreams          = 64
 )
 
 type missingCheck struct {
@@ -87,6 +91,7 @@ type StreamHandler struct {
 	waveformFlights     *waveformFlights
 	waveformGenerator   waveform.Generator
 	streams             *connlimit.Limiter
+	signedStreams       *connlimit.Limiter
 }
 
 type StreamHandlerOption func(*StreamHandler)
@@ -100,6 +105,7 @@ func NewStreamHandler(repo repository.Repository, store *mediastore.Store, verif
 		waveformFlights:   newWaveformFlights(),
 		waveformGenerator: waveform.FFmpegGenerator{},
 		streams:           connlimit.New(maxMediaStreams, maxMediaStreamsPerClient),
+		signedStreams:     connlimit.New(maxSignedStreams, maxSignedStreamsPerClient),
 	}
 	for _, opt := range opts {
 		opt(h)
@@ -150,7 +156,7 @@ func (h *StreamHandler) streamPlayback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid video id", http.StatusBadRequest)
 		return
 	}
-	release, ok := h.admitStream(w, r, connlimit.UserKey(r.Context()))
+	release, ok := admitStream(w, r, h.streams, connlimit.UserKey(r.Context()))
 	if !ok {
 		return
 	}
@@ -297,7 +303,7 @@ func (h *StreamHandler) streamPart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid part index", http.StatusBadRequest)
 		return
 	}
-	release, ok := h.admitStream(w, r, connlimit.UserKey(r.Context()))
+	release, ok := admitStream(w, r, h.streams, connlimit.UserKey(r.Context()))
 	if !ok {
 		return
 	}
@@ -314,13 +320,13 @@ func (h *StreamHandler) streamPart(w http.ResponseWriter, r *http.Request) {
 	h.serveStorageFile(w, r, id, relPath, name)
 }
 
-// admitStream reserves a media stream slot, or answers 429 or 503 and reports
-// false. HEAD has no body to hold, so it is always admitted.
-func (h *StreamHandler) admitStream(w http.ResponseWriter, r *http.Request, client string) (release func(), ok bool) {
+// admitStream reserves a stream slot from pool, or answers 429 or 503 and
+// reports false. HEAD has no body to hold, so it is always admitted.
+func admitStream(w http.ResponseWriter, r *http.Request, pool *connlimit.Limiter, client string) (release func(), ok bool) {
 	if r.Method == http.MethodHead {
 		return func() {}, true
 	}
-	return h.streams.Admit(w, client)
+	return pool.Admit(w, client)
 }
 
 // maybeKickBuild lets later views retry failures or evictions; the builder owns
@@ -497,9 +503,8 @@ func (h *StreamHandler) streamSignedPart(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	// A signed URL carries no session, so its streams count against the part
-	// it authorizes.
-	release, ok := h.admitStream(w, r, fmt.Sprintf("signed:%d/%d", id, partIndex))
+	// A signed URL carries no session, so its requester is its address.
+	release, ok := admitStream(w, r, h.signedStreams, connlimit.AddressKey(r))
 	if !ok {
 		return
 	}

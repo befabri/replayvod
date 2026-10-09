@@ -6,6 +6,7 @@ package connlimit
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"sync"
 
@@ -80,6 +81,17 @@ func UserKey(ctx context.Context) string {
 		return "user:" + user.ID
 	}
 	return ""
+}
+
+// AddressKey keys a limit by the client address, for requests without a
+// session. Behind a proxy it names the requester only when TRUSTED_PROXIES
+// covers that proxy; otherwise every request shares the proxy's address.
+func AddressKey(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	return "addr:" + host
 }
 
 // Refused reports whether err is a refusal from Acquire.

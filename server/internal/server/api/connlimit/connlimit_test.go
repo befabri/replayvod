@@ -106,3 +106,18 @@ func TestRefusedRecognizesOnlyAdmissionErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestAddressKeyIgnoresTheClientPort(t *testing.T) {
+	for addr, want := range map[string]string{
+		"198.51.100.7:4000":    "addr:198.51.100.7",
+		"198.51.100.7:5000":    "addr:198.51.100.7",
+		"[2001:db8::7]:4000":   "addr:2001:db8::7",
+		"not-a-host-port-pair": "addr:not-a-host-port-pair",
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RemoteAddr = addr
+		if got := AddressKey(req); got != want {
+			t.Errorf("AddressKey(%q) = %q, want %q", addr, got, want)
+		}
+	}
+}
