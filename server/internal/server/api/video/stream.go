@@ -14,6 +14,8 @@ import (
 
 	"github.com/befabri/replayvod/server/internal/mediastore"
 	"github.com/befabri/replayvod/server/internal/repository"
+	"github.com/befabri/replayvod/server/internal/server/api/connlimit"
+	"github.com/befabri/replayvod/server/internal/server/api/middleware"
 	"github.com/befabri/replayvod/server/internal/storage"
 	"github.com/befabri/replayvod/server/internal/storagekeys"
 	"github.com/befabri/replayvod/server/internal/videodownload"
@@ -59,6 +61,14 @@ const (
 	maxActiveMissingChecks = 8
 )
 
+// A paused player stops reading but keeps its request open, which looks the
+// same as a stalled client, so media streams are capped rather than timed out.
+// A player holds one stream, or briefly two while seeking.
+const (
+	maxMediaStreamsPerClient = 16
+	maxMediaStreams          = 256
+)
+
 type missingCheck struct {
 	done      chan struct{}
 	checkedAt time.Time
@@ -77,6 +87,7 @@ type StreamHandler struct {
 	activeMissingChecks int
 	waveformFlights     *waveformFlights
 	waveformGenerator   waveform.Generator
+	streams             *connlimit.Limiter
 }
 
 type StreamHandlerOption func(*StreamHandler)
@@ -89,6 +100,7 @@ func NewStreamHandler(repo repository.Repository, store *mediastore.Store, verif
 		log:               log.With("domain", "video-stream"),
 		waveformFlights:   newWaveformFlights(),
 		waveformGenerator: waveform.FFmpegGenerator{},
+		streams:           connlimit.New(maxMediaStreams, maxMediaStreamsPerClient),
 	}
 	for _, opt := range opts {
 		opt(h)
@@ -139,6 +151,11 @@ func (h *StreamHandler) streamPlayback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid video id", http.StatusBadRequest)
 		return
 	}
+	release, ok := h.admitStream(w, r, sessionClient(r))
+	if !ok {
+		return
+	}
+	defer release()
 
 	ctx := r.Context()
 	video, err := h.repo.GetVideo(ctx, id)
@@ -281,6 +298,11 @@ func (h *StreamHandler) streamPart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid part index", http.StatusBadRequest)
 		return
 	}
+	release, ok := h.admitStream(w, r, sessionClient(r))
+	if !ok {
+		return
+	}
+	defer release()
 
 	relPath, name, status, ok := h.resolveStreamablePart(r.Context(), id, int32(partIndex), "part")
 	if !ok {
@@ -291,6 +313,30 @@ func (h *StreamHandler) streamPart(w http.ResponseWriter, r *http.Request) {
 		h.maybeKickBuild(id)
 	}
 	h.serveStorageFile(w, r, id, relPath, name)
+}
+
+// admitStream reserves a media stream slot, or answers 429 or 503 and reports
+// false. HEAD has no body to hold, so it is always admitted.
+func (h *StreamHandler) admitStream(w http.ResponseWriter, r *http.Request, client string) (release func(), ok bool) {
+	if r.Method == http.MethodHead {
+		return func() {}, true
+	}
+	release, err := h.streams.Acquire(client)
+	if err != nil {
+		status := connlimit.Status(err)
+		http.Error(w, http.StatusText(status), status)
+		return nil, false
+	}
+	return release, true
+}
+
+// sessionClient keys streams by the authenticated user, so all of a user's
+// sessions share one allowance.
+func sessionClient(r *http.Request) string {
+	if user := middleware.GetUser(r.Context()); user != nil {
+		return "user:" + user.ID
+	}
+	return "user:"
 }
 
 // maybeKickBuild lets later views retry failures or evictions; the builder owns
@@ -467,6 +513,13 @@ func (h *StreamHandler) streamSignedPart(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
+	// A signed URL carries no session, so its streams count against the part
+	// it authorizes.
+	release, ok := h.admitStream(w, r, fmt.Sprintf("signed:%d/%d", id, partIndex))
+	if !ok {
+		return
+	}
+	defer release()
 
 	relPath, name, status, ok := h.resolveStreamablePart(r.Context(), id, int32(partIndex), "signed part")
 	if !ok {
