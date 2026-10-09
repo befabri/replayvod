@@ -2,10 +2,12 @@ package playbackcache
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/befabri/replayvod/server/internal/background"
 	"github.com/befabri/replayvod/server/internal/downloader/remux"
 )
 
@@ -46,6 +48,27 @@ func TestCloseCancelsInflightBuild(t *testing.T) {
 	}
 	if runner.ctxErr == nil {
 		t.Fatal("runner was not canceled by Close")
+	}
+}
+
+func TestStartBuildRefusesBeyondTheQueueBound(t *testing.T) {
+	svc, _, _, _ := cacheFixture(t, nil)
+	runner := &blockingRunner{started: make(chan struct{})}
+	svc.SetRunner(runner)
+	if err := svc.StartBuild(t.Context(), 42); err != nil {
+		t.Fatal(err)
+	}
+	<-runner.started
+	for id := range int64(defaultBuildQueue) {
+		if err := svc.StartBuild(t.Context(), 100+id); err != nil {
+			t.Fatalf("queue build for %d: %v", 100+id, err)
+		}
+	}
+	if err := svc.StartBuild(t.Context(), 100); err != nil {
+		t.Fatalf("queued duplicate = %v, want it coalesced", err)
+	}
+	if err := svc.StartBuild(t.Context(), 99); !errors.Is(err, background.ErrCapacity) {
+		t.Fatalf("build beyond the queue = %v, want ErrCapacity", err)
 	}
 }
 

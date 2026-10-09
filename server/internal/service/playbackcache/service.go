@@ -21,6 +21,9 @@ const (
 	buildOvershootMarginDivisor = 64
 	// Serial concat avoids competing full-recording reads and rewrites.
 	defaultBuildConcurrency = 1
+	// Plays kick builds, so this bounds what viewers can queue. A refused
+	// recording plays from its parts and retries on a later play.
+	defaultBuildQueue = 8
 	// Keep one twentieth of the local filesystem free for recording writes.
 	diskReserveFraction = 20
 )
@@ -60,7 +63,7 @@ func New(repo repository.Repository, store *mediastore.Store, ffmpegPath string,
 		log:          log,
 		buildTimeout: defaultBuildTimeout,
 		fsStat:       statfsBytes,
-		work:         background.New(map[string]background.Limit{"playback": {Running: defaultBuildConcurrency, Queued: background.Unlimited}}),
+		work:         background.New(map[string]background.Limit{"playback": {Running: defaultBuildConcurrency, Queued: defaultBuildQueue}}),
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -88,7 +91,8 @@ func (s *Service) storageDeletionReady(ctx context.Context) error {
 	return err
 }
 
-// StartBuild queues a build independently of the triggering HTTP request.
+// StartBuild queues a build independently of the triggering HTTP request and
+// returns background.ErrCapacity when the queue is full.
 // Shutdown cancels builds; interrupted recordings retry on their next play.
 func (s *Service) StartBuild(_ context.Context, videoID int64) error {
 	if s == nil || s.repo == nil || s.store == nil || s.runner == nil {
