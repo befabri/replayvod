@@ -77,7 +77,7 @@ Behind a reverse proxy, set `TRUSTED_PROXIES` to the proxy's address:
 TRUSTED_PROXIES=127.0.0.1
 ```
 
-ReplayVOD then records the visitor's address from `X-Forwarded-For` in sessions and logs. Without it, every request appears to come from the proxy. Under Docker Compose, the proxy reaches ReplayVOD from a Docker network address. Use the proxy container's address or the network's range, such as `172.16.0.0/12`.
+ReplayVOD then takes the visitor's address from `X-Forwarded-For`. That address appears in the session list and in warnings about rejected webhook deliveries, and signed downloads are limited per address. Without the setting, every request appears to come from the proxy, so all signed downloads share one limit. Under Docker Compose, the proxy reaches ReplayVOD from a Docker network address. Use the proxy container's address or the network's range, such as `172.16.0.0/12`.
 
 ReplayVOD doesn't send `Strict-Transport-Security`. Set it at the proxy that terminates HTTPS.
 
