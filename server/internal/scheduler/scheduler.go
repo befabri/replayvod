@@ -44,7 +44,7 @@ func NewService(repo repository.Repository, registry Registry, log *slog.Logger,
 		registry: registry,
 		log:      log.With("domain", "scheduler"),
 		bus:      bus,
-		runner:   background.New(nil),
+		runner:   background.New(map[string]background.Limit{"task": {Running: background.Unlimited}}),
 		poll:     pollInterval,
 	}
 }

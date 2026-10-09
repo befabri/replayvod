@@ -46,7 +46,7 @@ func TestCreateChannelSubsPanicCancelsAndJoinsSiblingBeforeSettlement(t *testing
 		panic("subscription child failed")
 	})})
 	svc := New(repo, tc, "https://example.com/callback", "secret", log)
-	work := background.New(nil)
+	work := background.New(map[string]background.Limit{"task": {Running: background.Unlimited}})
 	settled := make(chan error, 1)
 	if err := work.Start("task", "subscriptions", func(ctx context.Context) error {
 		_, err := svc.createChannelSubs(ctx, []createReq{

@@ -60,7 +60,7 @@ func New(repo repository.Repository, store *mediastore.Store, ffmpegPath string,
 		log:          log,
 		buildTimeout: defaultBuildTimeout,
 		fsStat:       statfsBytes,
-		work:         background.New(map[string]int{"playback": defaultBuildConcurrency}),
+		work:         background.New(map[string]background.Limit{"playback": {Running: defaultBuildConcurrency, Queued: background.Unlimited}}),
 	}
 	for _, opt := range opts {
 		opt(s)

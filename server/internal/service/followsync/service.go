@@ -31,9 +31,10 @@ type Service struct {
 }
 
 // New creates an idle service that admits imports until Stop is called.
+// Imports coalesce per user, so the queue holds at most one per account.
 func New(repo repository.Repository, client *twitch.Client, log *slog.Logger) *Service {
 	return &Service{repo: repo, twitch: client, log: log.With("domain", "follow-sync"),
-		work: background.New(map[string]int{"follows": syncConcurrency})}
+		work: background.New(map[string]background.Limit{"follows": {Running: syncConcurrency, Queued: background.Unlimited}})}
 }
 
 // Request queues an import independently of the HTTP request and coalesces logins

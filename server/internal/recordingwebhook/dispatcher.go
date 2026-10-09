@@ -92,7 +92,7 @@ func NewDispatcher(repo repository.Repository, signer *videodownload.Signer, log
 		client:  newDeliveryClient(),
 		log:     log.With("domain", "recording-webhook"),
 		signURL: signURL,
-		work:    background.New(map[string]int{"webhook": defaultConcurrency}),
+		work:    background.New(map[string]background.Limit{"webhook": {Running: defaultConcurrency}}),
 
 		capDownloadURLsAtRetention: true,
 

@@ -46,7 +46,7 @@ func TestHLSProgressRetainsRecordingOwnershipThroughShutdown(t *testing.T) {
 			<-release
 		}
 	})
-	work := background.New(map[string]int{"live": 1})
+	work := background.New(map[string]background.Limit{"live": {Running: 1}})
 	settled := make(chan error, 1)
 	if err := work.Start("live", "progress", func(ctx context.Context) error {
 		_, err := runHLSAttempt(ctx, emitter, cfg)
@@ -153,7 +153,7 @@ func TestHLSProgressPanicReachesRecordingSettlement(t *testing.T) {
 			panic("progress observer failed")
 		}
 	})
-	work := background.New(nil)
+	work := background.New(map[string]background.Limit{"live": {Running: background.Unlimited}})
 	settled := make(chan error, 1)
 	if err := work.Start("live", "progress", func(ctx context.Context) error {
 		_, err := runHLSAttempt(ctx, emitter, cfg)

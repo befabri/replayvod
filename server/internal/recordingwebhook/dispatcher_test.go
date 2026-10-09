@@ -35,7 +35,7 @@ func newTestDispatcher(store *fakeRepo) *Dispatcher {
 		log:                        slog.New(slog.NewTextHandler(io.Discard, nil)),
 		signURL:                    videodownload.NewSigner("test-hmac-secret", "https://app.example", time.Hour).PartURLUntil,
 		capDownloadURLsAtRetention: true,
-		work:                       background.New(map[string]int{"webhook": defaultConcurrency}),
+		work:                       background.New(map[string]background.Limit{"webhook": {Running: defaultConcurrency}}),
 		attempts:                   3,
 		timeout:                    200 * time.Millisecond,
 		backoff:                    time.Millisecond,

@@ -367,7 +367,12 @@ func NewService(cfg *config.Config, repo repository.Repository, store *mediastor
 		active:      make(map[string]*download),
 		activeSubs:  make(map[int]chan struct{}),
 	}
-	s.work = background.New(map[string]int{"live": s.MaxConcurrent(), "archive": s.ArchiveMaxConcurrent()})
+	s.work = background.New(map[string]background.Limit{
+		"live":       {Running: s.MaxConcurrent()},
+		"archive":    {Running: s.ArchiveMaxConcurrent()},
+		"admission":  {Running: background.Unlimited},
+		"settlement": {Running: background.Unlimited},
+	})
 	// A typed nil stored in titleWatcher would pass the nil check and panic on Watch.
 	if metaWatcher != nil {
 		s.metaWatcher = metaWatcher

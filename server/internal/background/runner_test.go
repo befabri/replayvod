@@ -5,11 +5,136 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
+func TestQueuedAdmissionStopsAtTheQueueBound(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := New(map[string]Limit{"media": {Running: 1, Queued: 2}})
+		ran := make(chan string, 4)
+		release := map[string]chan struct{}{}
+		defer func() {
+			for _, ch := range release {
+				select {
+				case <-ch:
+				default:
+					close(ch)
+				}
+			}
+		}()
+		start := func(key string) error {
+			ch := make(chan struct{})
+			release[key] = ch
+			return r.StartQueued("media", key, func(context.Context) error {
+				ran <- key
+				<-ch
+				return nil
+			}, nil)
+		}
+		for _, key := range []string{"first", "second", "third"} {
+			if err := start(key); err != nil {
+				t.Fatalf("admit %s: %v", key, err)
+			}
+		}
+		synctest.Wait()
+		if err := start("overflow"); !errors.Is(err, ErrCapacity) {
+			t.Fatalf("full queue admitted work: %v", err)
+		}
+		if err := r.StartQueued("media", "second", func(context.Context) error { return nil }, nil); !errors.Is(err, ErrBusy) {
+			t.Fatalf("queued duplicate = %v, want ErrBusy", err)
+		}
+		if _, err := r.Reserve("media", "direct"); !errors.Is(err, ErrCapacity) {
+			t.Fatalf("direct reservation jumped the queue: %v", err)
+		}
+		running := <-ran
+		if len(ran) != 0 || r.Used("media") != 3 {
+			t.Fatalf("%s ran with %d more running and %d reserved", running, len(ran), r.Used("media"))
+		}
+		close(release[running])
+		synctest.Wait()
+		if err := start("overflow"); err != nil {
+			t.Fatalf("settled work did not free a queue place: %v", err)
+		}
+		for key, ch := range release {
+			if key != running {
+				close(ch)
+			}
+		}
+		if err := r.WaitIdle(t.Context()); err != nil || r.Used("media") != 0 {
+			t.Fatalf("queue did not drain: %v, %d reserved", err, r.Used("media"))
+		}
+		r.Stop()
+	})
+}
+
+func TestRunTimeoutStartsWithTheSlotAndFreesIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const timeout = time.Minute
+		r := New(map[string]Limit{"media": {Running: 1, Queued: 1, Timeout: timeout}})
+		start := time.Now()
+		wedged, panicked := make(chan error, 1), make(chan error, 1)
+		if err := r.StartQueued("media", "wedged", func(ctx context.Context) error {
+			<-ctx.Done()
+			return ctx.Err()
+		}, func(err error) { wedged <- err }); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		var deadline time.Time
+		if err := r.StartQueued("media", "panics", func(ctx context.Context) error {
+			deadline, _ = ctx.Deadline()
+			panic("decoder crashed")
+		}, func(err error) { panicked <- err }); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(timeout - time.Nanosecond)
+		synctest.Wait()
+		if len(wedged) != 0 || r.Used("media") != 2 {
+			t.Fatalf("work settled before its timeout: %d settled, %d reserved", len(wedged), r.Used("media"))
+		}
+		if err := <-wedged; !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("wedged run = %v, want its deadline", err)
+		}
+		if err := <-panicked; err == nil || !strings.Contains(err.Error(), "decoder crashed") {
+			t.Fatalf("panicking run = %v", err)
+		}
+		if want := start.Add(2 * timeout); !deadline.Equal(want) {
+			t.Fatalf("queued run deadline at %s, want %s after admission", deadline.Sub(start), 2*timeout)
+		}
+		synctest.Wait()
+		w, err := r.Reserve("media", "next")
+		if err != nil {
+			t.Fatalf("timeout or panic kept its slot: %v", err)
+		}
+		w.Release()
+		r.Stop()
+	})
+}
+
+func TestUndeclaredKindsHaveNoCapacity(t *testing.T) {
+	r := New(map[string]Limit{"media": {Running: Unlimited}})
+	if _, err := r.Reserve("other", "key"); !errors.Is(err, ErrCapacity) {
+		t.Fatalf("undeclared reservation = %v", err)
+	}
+	if err := r.StartQueued("other", "key", func(context.Context) error { return nil }, nil); !errors.Is(err, ErrCapacity) {
+		t.Fatalf("undeclared queued work = %v", err)
+	}
+	r.Stop()
+	for _, limit := range []Limit{{}, {Running: 1, Queued: -2}, {Running: 1, Timeout: -time.Second}} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("New accepted %+v", limit)
+				}
+			}()
+			New(map[string]Limit{"media": limit})
+		}()
+	}
+}
+
 func TestReservationIncludesSettlementAndConcurrentShutdown(t *testing.T) {
-	r := New(map[string]int{"live": 1})
+	r := New(map[string]Limit{"live": {Running: 1}})
 	w, err := r.Reserve("live", "recording")
 	if err != nil {
 		t.Fatal(err)
@@ -75,7 +200,7 @@ func TestScopeJoinsWritersAndContainsChildPanic(t *testing.T) {
 }
 
 func TestQueuedWorkSharesCapacityThroughSettlement(t *testing.T) {
-	r := New(map[string]int{"media": 1})
+	r := New(map[string]Limit{"media": {Running: 1, Queued: Unlimited}})
 	w, err := r.Reserve("media", "first")
 	if err != nil {
 		t.Fatal(err)
@@ -106,7 +231,7 @@ func TestQueuedWorkSharesCapacityThroughSettlement(t *testing.T) {
 }
 
 func TestCancelRetainsOwnershipUntilWriterAndSettlementExit(t *testing.T) {
-	r := New(map[string]int{"live": 1})
+	r := New(map[string]Limit{"live": {Running: 1}})
 	w, err := r.Reserve("live", "recording")
 	if err != nil {
 		t.Fatal(err)
@@ -163,7 +288,7 @@ func TestCancelRetainsOwnershipUntilWriterAndSettlementExit(t *testing.T) {
 }
 
 func TestQueuedCancellationDoesNotConsumeOrReleaseAnotherPermit(t *testing.T) {
-	r := New(map[string]int{"media": 1})
+	r := New(map[string]Limit{"media": {Running: 1, Queued: Unlimited}})
 	first, err := r.Reserve("media", "first")
 	if err != nil {
 		t.Fatal(err)
@@ -263,7 +388,7 @@ func TestFatalChildPanicCancelsSiblingsAndPreservesCause(t *testing.T) {
 }
 
 func TestSettlementPanicReleasesReservationAndPreservesWorkerError(t *testing.T) {
-	r := New(map[string]int{"live": 1})
+	r := New(map[string]Limit{"live": {Running: 1}})
 	w, err := r.Reserve("live", "recording")
 	if err != nil {
 		t.Fatal(err)

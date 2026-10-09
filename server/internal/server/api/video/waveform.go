@@ -15,6 +15,7 @@ import (
 	"github.com/befabri/replayvod/server/internal/background"
 
 	"github.com/befabri/replayvod/server/internal/repository"
+	"github.com/befabri/replayvod/server/internal/server/api/middleware"
 	"github.com/befabri/replayvod/server/internal/waveform"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -22,16 +23,33 @@ import (
 
 const (
 	waveformMinPoints = waveform.MinPoints
+
+	// waveformRunning bounds concurrent part staging and FFmpeg decodes.
+	waveformRunning = 2
+	// waveformQueued bounds distinct builds waiting for a running slot.
+	waveformQueued = 4
+	// waveformPerUser keeps one viewer's running and queued builds below the
+	// shared total.
+	waveformPerUser = 2
+	// waveformTimeout covers staging and decoding a 48-hour broadcast on slow
+	// hardware, and bounds how long a wedged FFmpeg can hold a slot.
+	waveformTimeout    = time.Hour
+	waveformRetryAfter = 30 * time.Second
 )
+
+var errWaveformUserLimit = errors.New("waveform builds for this user exhausted")
 
 type WaveformGenerator = waveform.Generator
 
 type AudioWaveformResponse = waveform.Response
 
+// waveformFlights coalesces builds by fingerprint. Joining a build consumes no
+// capacity; only distinct builds count against the runner and their starter.
 type waveformFlights struct {
 	runner *background.Runner
 	mu     sync.Mutex
 	calls  map[string]*waveformFlight
+	owners map[string]int
 }
 
 type waveformFlight struct {
@@ -42,18 +60,34 @@ type waveformFlight struct {
 }
 
 func newWaveformFlights() *waveformFlights {
-	return &waveformFlights{runner: background.New(nil), calls: make(map[string]*waveformFlight)}
+	return &waveformFlights{
+		runner: background.New(map[string]background.Limit{
+			"waveform": {Running: waveformRunning, Queued: waveformQueued, Timeout: waveformTimeout},
+		}),
+		calls:  make(map[string]*waveformFlight),
+		owners: make(map[string]int),
+	}
 }
 
+// Do joins or starts the build for key. A started build continues after ctx
+// ends, and its run is bounded by waveformTimeout. The session user in ctx is
+// charged for a started build; without one only the shared bounds apply.
 func (f *waveformFlights) Do(ctx context.Context, key string, fn func(context.Context) (AudioWaveformResponse, int, error)) (AudioWaveformResponse, int, error) {
+	var owner string
+	if user := middleware.GetUser(ctx); user != nil {
+		owner = user.ID
+	}
 	f.mu.Lock()
 	if call := f.calls[key]; call != nil {
 		f.mu.Unlock()
 		return waitForWaveformFlight(ctx, call)
 	}
+	if owner != "" && f.owners[owner] >= waveformPerUser {
+		f.mu.Unlock()
+		return AudioWaveformResponse{}, http.StatusTooManyRequests, errWaveformUserLimit
+	}
 	call := &waveformFlight{done: make(chan struct{})}
-	f.calls[key] = call
-	err := f.runner.Start("waveform", key+"/"+uuid.NewString(), func(buildCtx context.Context) error {
+	err := f.runner.StartQueued("waveform", key+"/"+uuid.NewString(), func(buildCtx context.Context) error {
 		call.resp, call.status, call.err = fn(buildCtx)
 		return call.err
 	}, func(runErr error) {
@@ -65,12 +99,23 @@ func (f *waveformFlights) Do(ctx context.Context, key string, fn func(context.Co
 		if f.calls[key] == call {
 			delete(f.calls, key)
 		}
+		if owner != "" {
+			if f.owners[owner]--; f.owners[owner] == 0 {
+				delete(f.owners, owner)
+			}
+		}
 		f.mu.Unlock()
 	})
 	if err != nil {
-		delete(f.calls, key)
 		f.mu.Unlock()
+		if errors.Is(err, background.ErrCapacity) {
+			return AudioWaveformResponse{}, http.StatusServiceUnavailable, err
+		}
 		return AudioWaveformResponse{}, http.StatusInternalServerError, err
+	}
+	f.calls[key] = call
+	if owner != "" {
+		f.owners[owner]++
 	}
 	f.mu.Unlock()
 	return waitForWaveformFlight(ctx, call)
@@ -108,6 +153,11 @@ func (h *StreamHandler) streamAudioWaveform(w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		if clientGone(r.Context(), err) {
 			http.Error(w, "client closed request", statusClientClosed)
+			return
+		}
+		if errors.Is(err, background.ErrCapacity) || errors.Is(err, errWaveformUserLimit) {
+			w.Header().Set("Retry-After", strconv.Itoa(int(waveformRetryAfter.Seconds())))
+			http.Error(w, http.StatusText(status), status)
 			return
 		}
 		h.log.Error("audio waveform failed", "error", err, "id", id)

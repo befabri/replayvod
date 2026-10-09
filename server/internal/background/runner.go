@@ -3,7 +3,9 @@ package background
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
+	"time"
 )
 
 var (
@@ -12,11 +14,26 @@ var (
 	ErrCapacity = errors.New("background capacity exhausted")
 )
 
+// Unlimited removes a Limit bound. Zero and omitted limits never mean unlimited.
+const Unlimited = -1
+
+// Limit declares the capacity of one kind of work.
+type Limit struct {
+	// Running bounds reservations holding a run slot through settlement.
+	// It must be positive or Unlimited.
+	Running int
+	// Queued bounds StartQueued work waiting for a run slot. Zero refuses
+	// queued work while every slot is taken.
+	Queued int
+	// Timeout cancels each run once it holds a slot; zero sets no deadline.
+	Timeout time.Duration
+}
+
 // Runner keeps keys and per-kind capacity reserved through settlement.
 // Runner is safe for concurrent use; construct it with New.
 type Runner struct {
 	mu      sync.Mutex
-	limits  map[string]int
+	limits  map[string]Limit
 	used    map[string]int
 	work    map[string]*Reservation
 	stopped bool
@@ -31,35 +48,38 @@ type Reservation struct {
 	kind, key string
 	ctx       context.Context
 	cancel    context.CancelCauseFunc
+	timeout   time.Duration
 	started   bool
 	released  bool
 	permit    chan struct{}
 }
 
-// New creates a runner; omitted kinds and nonpositive limits have no capacity limit.
-func New(limits map[string]int) *Runner {
-	copyLimits := make(map[string]int, len(limits))
+// New creates a runner that admits only the declared kinds; work of any other
+// kind fails with ErrCapacity. New panics on a limit outside its documented range.
+func New(limits map[string]Limit) *Runner {
+	copyLimits := make(map[string]Limit, len(limits))
+	slots := make(map[string]chan struct{})
 	for kind, limit := range limits {
+		if limit.Running <= 0 && limit.Running != Unlimited || limit.Queued < 0 && limit.Queued != Unlimited || limit.Timeout < 0 {
+			panic(fmt.Sprintf("background: invalid limit for kind %q: %+v", kind, limit))
+		}
 		copyLimits[kind] = limit
+		if limit.Running > 0 {
+			slots[kind] = make(chan struct{}, limit.Running)
+		}
 	}
 	idle := make(chan struct{})
 	close(idle)
-	slots := make(map[string]chan struct{})
-	for kind, limit := range limits {
-		if limit > 0 {
-			slots[kind] = make(chan struct{}, limit)
-		}
-	}
 	return &Runner{limits: copyLimits, used: map[string]int{}, work: map[string]*Reservation{}, done: make(chan struct{}), idle: idle, slots: slots}
 }
 
 // Reserve claims key across all kinds, returning ErrBusy if it is already owned.
 // Call Run or Release for every successful reservation, including after Stop.
 func (r *Runner) Reserve(kind, key string) (*Reservation, error) {
-	return r.reserve(kind, key, true)
+	return r.reserve(kind, key, false)
 }
 
-func (r *Runner) reserve(kind, key string, enforceLimit bool) (*Reservation, error) {
+func (r *Runner) reserve(kind, key string, queued bool) (*Reservation, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.stopped {
@@ -68,12 +88,22 @@ func (r *Runner) reserve(kind, key string, enforceLimit bool) (*Reservation, err
 	if _, exists := r.work[key]; exists {
 		return nil, ErrBusy
 	}
-	if limit := r.limits[kind]; enforceLimit && limit > 0 && r.used[kind] >= limit {
-		return nil, ErrCapacity
+	limit, declared := r.limits[kind]
+	if !declared {
+		return nil, fmt.Errorf("%w: undeclared kind %q", ErrCapacity, kind)
+	}
+	if limit.Running != Unlimited && (!queued || limit.Queued != Unlimited) {
+		admitted := limit.Running
+		if queued {
+			admitted += limit.Queued
+		}
+		if r.used[kind] >= admitted {
+			return nil, ErrCapacity
+		}
 	}
 	ctx, cancel := context.WithCancelCause(context.Background())
-	work := &Reservation{runner: r, kind: kind, key: key, ctx: ctx, cancel: cancel}
-	if slots := r.slots[kind]; enforceLimit && slots != nil {
+	work := &Reservation{runner: r, kind: kind, key: key, ctx: ctx, cancel: cancel, timeout: limit.Timeout}
+	if slots := r.slots[kind]; !queued && slots != nil {
 		slots <- struct{}{} // used < limit while holding mu guarantees space.
 		work.permit = slots
 	}
@@ -89,6 +119,12 @@ func (w *Reservation) Context() context.Context { return w.ctx }
 
 // Run blocks through settlement and may be called once, even after cancellation.
 func (w *Reservation) Run(run func(context.Context) error, settle func(error)) error {
+	return w.run(nil, run, settle)
+}
+
+// run calls run once acquire, if any, has taken a slot. The kind's timeout
+// starts there, so time spent queued does not count against it.
+func (w *Reservation) run(acquire, run func(context.Context) error, settle func(error)) error {
 	r := w.runner
 	r.mu.Lock()
 	if w.started || w.released {
@@ -98,7 +134,19 @@ func (w *Reservation) Run(run func(context.Context) error, settle func(error)) e
 	w.started = true
 	r.mu.Unlock()
 	defer w.finish()
-	err := Call(w.ctx, run)
+	err := Call(w.ctx, func(ctx context.Context) error {
+		if acquire != nil {
+			if err := acquire(ctx); err != nil {
+				return err
+			}
+		}
+		if w.timeout > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, w.timeout)
+			defer cancel()
+		}
+		return run(ctx)
+	})
 	if settle != nil {
 		settleErr := Call(context.WithoutCancel(w.ctx), func(context.Context) error { settle(err); return nil })
 		err = errors.Join(err, settleErr)
@@ -151,30 +199,31 @@ func (r *Runner) Start(kind, key string, run func(context.Context) error, settle
 	return nil
 }
 
-// StartQueued reserves key immediately and waits for per-kind capacity before running.
-// Queued and running work both retain ownership through settlement.
+// StartQueued reserves key immediately and waits for per-kind capacity before
+// running. It returns ErrCapacity once running and queued work fill the kind's
+// limits. Queued and running work both retain ownership through settlement.
 func (r *Runner) StartQueued(kind, key string, run func(context.Context) error, settle func(error)) error {
-	w, err := r.reserve(kind, key, false)
+	w, err := r.reserve(kind, key, true)
 	if err != nil {
 		return err
 	}
-	go w.Run(func(ctx context.Context) error {
-		if slots := r.slots[kind]; slots != nil {
-			select {
-			case slots <- struct{}{}:
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-			r.mu.Lock()
-			w.permit = slots
-			r.mu.Unlock()
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		return run(ctx)
-	}, settle)
+	go w.run(w.acquire, run, settle)
 	return nil
+}
+
+func (w *Reservation) acquire(ctx context.Context) error {
+	r := w.runner
+	if slots := r.slots[w.kind]; slots != nil {
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		r.mu.Lock()
+		w.permit = slots
+		r.mu.Unlock()
+	}
+	return ctx.Err()
 }
 
 // WaitIdle waits for the current batch to settle without closing admission.
