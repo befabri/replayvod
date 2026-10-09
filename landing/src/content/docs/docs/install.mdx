@@ -65,7 +65,7 @@ OWNER_TWITCH_ID=...
 
 Generate `SESSION_SECRET` with `openssl rand -hex 32`, or use the PowerShell example in [Quickstart](/docs/quickstart/#2-install).
 
-`OWNER_TWITCH_ID` is optional. Set your numeric Twitch user ID to reserve ownership for your account. If you leave it empty, the server logs a one-time owner setup link at startup, and the account that signs in through it becomes owner.
+`OWNER_TWITCH_ID` is optional. Set your numeric Twitch user ID to reserve ownership for your account. If you leave it empty, the first sign-in within 10 minutes of the server starting becomes owner. After that, restart the server or use the one-time owner setup link from its log.
 
 Start the SQLite profile:
 

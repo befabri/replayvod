@@ -30,7 +30,7 @@ type Config struct {
 	WhitelistEnabled bool
 	// OwnerTwitchID makes a new account with this ID owner, and an existing
 	// one owner while the server has none. When it is empty, ownership is
-	// claimed through OpenOwnerSetup.
+	// claimed as OpenOwnerSetup describes.
 	OwnerTwitchID string
 }
 
@@ -41,8 +41,10 @@ type Service struct {
 	cfg        Config
 	log        *slog.Logger
 
-	setupMu   sync.Mutex
-	setupHash string
+	now        func() time.Time
+	setupMu    sync.Mutex
+	setupHash  string
+	claimUntil time.Time
 }
 
 func New(repo repository.Repository, sm *session.Manager, tc *twitch.Client, cfg Config, log *slog.Logger) *Service {
@@ -52,6 +54,7 @@ func New(repo repository.Repository, sm *session.Manager, tc *twitch.Client, cfg
 		twitch:     tc,
 		cfg:        cfg,
 		log:        log.With("domain", "auth"),
+		now:        time.Now,
 	}
 }
 
@@ -126,7 +129,7 @@ func (s *Service) HandleOAuthCallback(ctx context.Context, code, redirectURI, co
 	if inviteToken != "" {
 		upserted, err = s.redeemInvite(ctx, inviteToken, profile)
 	} else {
-		upserted, err = s.upsertOAuthUser(ctx, s.repo, profile)
+		upserted, err = s.signIn(ctx, profile)
 	}
 	if err != nil {
 		return nil, err
@@ -142,6 +145,15 @@ func (s *Service) HandleOAuthCallback(ctx context.Context, code, redirectURI, co
 			ExpiresAt:    time.Now().Add(time.Duration(tokenResp.ExpiresIn) * time.Second),
 		},
 	}, nil
+}
+
+// signIn claims a server that has no owner during its claim window and
+// otherwise refreshes the account.
+func (s *Service) signIn(ctx context.Context, profile *repository.User) (*repository.User, error) {
+	if user, ok, err := s.claimFirstSignIn(ctx, profile); ok {
+		return user, err
+	}
+	return s.upsertOAuthUser(ctx, s.repo, profile)
 }
 
 // upsertOAuthUser refreshes the profile without overwriting concurrent role
@@ -194,8 +206,8 @@ func (s *Service) claimConfiguredOwnership(ctx context.Context, repo repository.
 	return nil
 }
 
-// resolveRole never makes a new user owner unless OwnerTwitchID names them, so
-// the first sign-in to an empty server cannot claim it.
+// resolveRole never makes a new user owner unless OwnerTwitchID names them.
+// Claiming a server without one goes through OpenOwnerSetup.
 func (s *Service) resolveRole(twitchID string) string {
 	if s.cfg.OwnerTwitchID != "" && twitchID == s.cfg.OwnerTwitchID {
 		return middleware.RoleOwner

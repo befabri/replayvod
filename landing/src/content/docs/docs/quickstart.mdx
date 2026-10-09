@@ -67,7 +67,7 @@ If you're using a domain, replace `http://localhost:8080` with your site's URL, 
 
 ## 3. Sign in
 
-Open [http://localhost:8080](http://localhost:8080) and sign in with Twitch. If you left `OWNER_TWITCH_ID` empty, claim ownership with the one-time owner setup link from the server log instead:
+Open [http://localhost:8080](http://localhost:8080) and sign in with Twitch. If you left `OWNER_TWITCH_ID` empty, the first sign-in within 10 minutes of the server starting becomes the owner. If you miss that window, restart the server or open the one-time owner setup link from its log:
 
 ```bash
 docker compose --env-file server/.env --profile sqlite logs replayvod-sqlite

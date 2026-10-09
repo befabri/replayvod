@@ -406,7 +406,7 @@ printf '\nReplayVOD is starting at %s\n' "$base_url"
 if [ -z "$(get_env OWNER_TWITCH_ID)" ]; then
   if link=$(owner_setup_link); then
     if [ -n "$link" ]; then
-      printf '\nOpen this one-time owner setup link and sign in with Twitch to claim the server:\n\n  %s\n' "$link"
+      printf '\nThe first Twitch sign-in within 10 minutes of startup becomes owner. After that, open this one-time owner setup link to claim the server:\n\n  %s\n' "$link"
     fi
   else
     printf '\nReplayVOD has not finished starting. Until someone claims the server, its log holds a one-time owner setup link:\n\n  %s\n' "$(compose_command_text logs "replayvod-$PROFILE")"

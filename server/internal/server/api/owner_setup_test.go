@@ -14,48 +14,55 @@ import (
 	"github.com/befabri/replayvod/server/internal/config"
 	"github.com/befabri/replayvod/server/internal/eventbus"
 	"github.com/befabri/replayvod/server/internal/repository/sqliteadapter"
+	"github.com/befabri/replayvod/server/internal/server/api/auth"
 	"github.com/befabri/replayvod/server/internal/session"
 	"github.com/befabri/replayvod/server/internal/testdb"
 	"github.com/befabri/replayvod/server/internal/twitch"
 )
 
-// ownerSetupLinks records the url attribute of every owner setup log line.
-type ownerSetupLinks struct {
-	slog.Handler
-	mu   *sync.Mutex
-	urls *[]string
+// ownerSetupLog records what startup announced about claiming the server: the
+// claim window of each "No owner yet" line and the url of each setup link.
+type ownerSetupLog struct {
+	windows, urls []string
 }
 
-func (ownerSetupLinks) Enabled(context.Context, slog.Level) bool { return true }
+type ownerSetupLogHandler struct {
+	slog.Handler
+	mu     *sync.Mutex
+	logged *ownerSetupLog
+}
 
-func (h ownerSetupLinks) Handle(ctx context.Context, r slog.Record) error {
-	if strings.HasPrefix(r.Message, "Owner setup link") {
-		r.Attrs(func(a slog.Attr) bool {
-			if a.Key == "url" {
-				h.mu.Lock()
-				*h.urls = append(*h.urls, a.Value.String())
-				h.mu.Unlock()
-			}
-			return true
-		})
-	}
+func (ownerSetupLogHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h ownerSetupLogHandler) Handle(ctx context.Context, r slog.Record) error {
+	r.Attrs(func(a slog.Attr) bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		switch {
+		case strings.HasPrefix(r.Message, "No owner yet") && a.Key == "window":
+			h.logged.windows = append(h.logged.windows, a.Value.String())
+		case strings.HasPrefix(r.Message, "Owner setup link") && a.Key == "url":
+			h.logged.urls = append(h.logged.urls, a.Value.String())
+		}
+		return true
+	})
 	return h.Handler.Handle(ctx, r)
 }
 
-func (h ownerSetupLinks) WithAttrs(attrs []slog.Attr) slog.Handler {
-	return ownerSetupLinks{Handler: h.Handler.WithAttrs(attrs), mu: h.mu, urls: h.urls}
+func (h ownerSetupLogHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return ownerSetupLogHandler{Handler: h.Handler.WithAttrs(attrs), mu: h.mu, logged: h.logged}
 }
 
-func setupRouterForOwnerSetup(t *testing.T, ownerTwitchID string) (http.Handler, *sqliteadapter.SQLiteAdapter, []string) {
+func setupRouterForOwnerSetup(t *testing.T, ownerTwitchID string, whitelist bool) (http.Handler, *sqliteadapter.SQLiteAdapter, *ownerSetupLog) {
 	t.Helper()
 	repo := sqliteadapter.New(testdb.NewSQLiteDB(t))
-	var urls []string
-	log := slog.New(ownerSetupLinks{Handler: slog.DiscardHandler, mu: &sync.Mutex{}, urls: &urls})
+	logged := &ownerSetupLog{}
+	log := slog.New(ownerSetupLogHandler{Handler: slog.DiscardHandler, mu: &sync.Mutex{}, logged: logged})
 	cfg := &config.Config{Env: config.Environment{
 		Host:             "localhost",
 		CallbackURL:      "http://localhost/api/v1/auth/twitch/callback",
 		FrontendURL:      "http://localhost:3000",
-		WhitelistEnabled: true,
+		WhitelistEnabled: whitelist,
 		OwnerTwitchID:    ownerTwitchID,
 	}}
 	mgr, err := session.NewManager(repo, "owner-setup-session-secret-0123456789", false, log)
@@ -76,7 +83,7 @@ func setupRouterForOwnerSetup(t *testing.T, ownerTwitchID string) (http.Handler,
 	bus := eventbus.New()
 	router, closeRouter := SetupRouter(cfg, repo, mgr, tc, nil, nil, nil, bus, nil, nil, nil, log, testRecordingServices(t, cfg, repo, bus, log))
 	t.Cleanup(func() { _ = closeRouter() })
-	return router, repo, urls
+	return router, repo, logged
 }
 
 // signInThrough starts OAuth from the dashboard invite link and completes the
@@ -84,8 +91,15 @@ func setupRouterForOwnerSetup(t *testing.T, ownerTwitchID string) (http.Handler,
 func signInThrough(t *testing.T, router http.Handler, link string) *httptest.ResponseRecorder {
 	t.Helper()
 	token := strings.TrimPrefix(link, "http://localhost:3000/invite/")
+	return oauthSignIn(t, router, "/api/v1/auth/twitch?invite="+url.QueryEscape(token))
+}
+
+// oauthSignIn starts OAuth at startPath and completes the callback with the
+// cookies the start step set.
+func oauthSignIn(t *testing.T, router http.Handler, startPath string) *httptest.ResponseRecorder {
+	t.Helper()
 	start := httptest.NewRecorder()
-	router.ServeHTTP(start, httptest.NewRequest(http.MethodGet, "/api/v1/auth/twitch?invite="+url.QueryEscape(token), nil))
+	router.ServeHTTP(start, httptest.NewRequest(http.MethodGet, startPath, nil))
 	if start.Code != http.StatusTemporaryRedirect {
 		t.Fatalf("OAuth start = %d: %s", start.Code, start.Body.String())
 	}
@@ -103,7 +117,8 @@ func signInThrough(t *testing.T, router http.Handler, link string) *httptest.Res
 }
 
 func TestSetupRouterLogsOwnerSetupLinkThatClaimsTheServer(t *testing.T) {
-	router, repo, links := setupRouterForOwnerSetup(t, "")
+	router, repo, logged := setupRouterForOwnerSetup(t, "", true)
+	links := logged.urls
 	if len(links) != 1 || !strings.HasPrefix(links[0], "http://localhost:3000/invite/") {
 		t.Fatalf("owner setup links = %q, want one dashboard invite link", links)
 	}
@@ -123,9 +138,24 @@ func TestSetupRouterLogsOwnerSetupLinkThatClaimsTheServer(t *testing.T) {
 	}
 }
 
-func TestSetupRouterLogsNoOwnerSetupLinkWhenOwnerConfigured(t *testing.T) {
-	_, _, links := setupRouterForOwnerSetup(t, "67890")
-	if len(links) != 0 {
-		t.Fatalf("owner setup links = %q, want none when OWNER_TWITCH_ID is set", links)
+func TestSetupRouterLogsNoOwnerSetupWhenOwnerConfigured(t *testing.T) {
+	_, _, logged := setupRouterForOwnerSetup(t, "67890", false)
+	if len(logged.urls) != 0 || len(logged.windows) != 0 {
+		t.Fatalf("owner setup log = %+v, want nothing when OWNER_TWITCH_ID is set", logged)
+	}
+}
+
+func TestSetupRouterFirstSignInDuringTheClaimWindowClaimsTheServer(t *testing.T) {
+	router, repo, logged := setupRouterForOwnerSetup(t, "", false)
+	if len(logged.windows) != 1 || logged.windows[0] != auth.OwnerClaimWindow.String() {
+		t.Fatalf("claim windows logged = %q, want one of %s", logged.windows, auth.OwnerClaimWindow)
+	}
+
+	rr := oauthSignIn(t, router, "/api/v1/auth/twitch")
+	if rr.Code != http.StatusTemporaryRedirect || rr.Header().Get("Location") != "http://localhost:3000/dashboard" {
+		t.Fatalf("first sign-in = %d to %q: %s", rr.Code, rr.Header().Get("Location"), rr.Body.String())
+	}
+	if user, err := repo.GetUser(t.Context(), "12345"); err != nil || user.Role != "owner" {
+		t.Fatalf("first sign-in = %+v, %v; want owner", user, err)
 	}
 }

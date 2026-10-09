@@ -126,6 +126,7 @@ func SetupRouter(cfg *config.Config, repo repository.Repository, sessionMgr *ses
 	if raw, err := authSvc.OpenOwnerSetup(context.Background()); err != nil {
 		log.Error("Failed to open owner setup", "error", err)
 	} else if raw != "" {
+		log.Warn("No owner yet: the first Twitch sign-in within the claim window becomes owner", "window", auth.OwnerClaimWindow)
 		log.Warn("Owner setup link: open it and sign in with Twitch to claim this server", "url", invite.New(repo, cfg.Env.FrontendURL, log).URL(raw))
 	}
 	storageGate := recordings.StorageHealth

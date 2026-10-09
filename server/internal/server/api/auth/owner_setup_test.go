@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/befabri/replayvod/server/internal/repository"
 	"github.com/befabri/replayvod/server/internal/repository/sqliteadapter"
@@ -51,6 +52,22 @@ func openOwnerSetup(t *testing.T, s *Service) string {
 		t.Fatal("OpenOwnerSetup returned no token for an unclaimed server")
 	}
 	return raw
+}
+
+// stopClock pins s to a fixed time and returns a function that moves it on.
+func stopClock(s *Service) (advance func(time.Duration)) {
+	now := time.Unix(1_800_000_000, 0)
+	s.now = func() time.Time { return now }
+	return func(d time.Duration) { now = now.Add(d) }
+}
+
+func signIn(t *testing.T, s *Service, code string) *repository.User {
+	t.Helper()
+	res, err := s.HandleOAuthCallback(context.Background(), code, "https://app/callback", "verifier", "")
+	if err != nil {
+		t.Fatalf("sign in with %s: %v", code, err)
+	}
+	return res.User
 }
 
 func requireInviteInvalid(t *testing.T, err error) {
@@ -112,28 +129,151 @@ func TestOpenOwnerSetup_LookupFailureOpensNothing(t *testing.T) {
 	}
 }
 
-func TestHandleOAuthCallback_FirstSignInWithoutSetupLinkIsViewer(t *testing.T) {
-	for _, ownerTwitchID := range []string{"", "123"} {
-		t.Run("OWNER_TWITCH_ID="+ownerTwitchID, func(t *testing.T) {
+func TestHandleOAuthCallback_FirstSignInDuringClaimWindowBecomesOwner(t *testing.T) {
+	ctx := context.Background()
+	repo := sqliteadapter.New(testdb.NewSQLiteDB(t))
+	s := New(repo, nil, newPerCodeTwitch(t), Config{}, discardLog())
+	advance := stopClock(s)
+	raw := openOwnerSetup(t, s)
+	advance(OwnerClaimWindow - time.Nanosecond)
+
+	if first := signIn(t, s, "c1"); first.Role != "owner" {
+		t.Fatalf("first sign-in in the claim window = %q, want owner", first.Role)
+	}
+	if stored, err := repo.GetUser(ctx, "twitch-c1"); err != nil || stored.Role != "owner" {
+		t.Fatalf("persisted first sign-in = %+v, %v; want owner", stored, err)
+	}
+	if ok, err := repo.IsWhitelisted(ctx, "twitch-c1"); err != nil || !ok {
+		t.Fatalf("IsWhitelisted(owner) = %v, %v; want true so a later whitelist keeps the owner in", ok, err)
+	}
+	if second := signIn(t, s, "c2"); second.Role != "viewer" {
+		t.Fatalf("second sign-in = %q, want viewer", second.Role)
+	}
+	// Claiming the server closes the setup link too.
+	_, err := s.HandleOAuthCallback(ctx, "c3", "https://app/callback", "verifier", raw)
+	requireInviteInvalid(t, err)
+}
+
+func TestHandleOAuthCallback_FirstSignInAfterClaimWindowIsViewer(t *testing.T) {
+	ctx := context.Background()
+	repo := sqliteadapter.New(testdb.NewSQLiteDB(t))
+	s := New(repo, nil, newStubbedTwitch(t, stubUserJSON), Config{}, discardLog())
+	advance := stopClock(s)
+	raw := openOwnerSetup(t, s)
+	advance(OwnerClaimWindow)
+
+	if late := signIn(t, s, "code"); late.Role != "viewer" {
+		t.Fatalf("sign-in once the claim window closed = %q, want viewer", late.Role)
+	}
+	// The setup link outlasts the window.
+	res, err := s.HandleOAuthCallback(ctx, "code", "https://app/callback", "verifier", raw)
+	if err != nil || res.User.Role != "owner" {
+		t.Fatalf("setup link after the window = %+v, %v; want owner", res, err)
+	}
+}
+
+func TestHandleOAuthCallback_FirstSignInIsViewerWithoutAClaimWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		ownerTwitchID string
+		seedOwner     bool
+		openSetup     bool
+	}{
+		{name: "OWNER_TWITCH_ID set", ownerTwitchID: "123", openSetup: true},
+		{name: "server already owned", seedOwner: true, openSetup: true},
+		{name: "setup never opened"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			repo := sqliteadapter.New(testdb.NewSQLiteDB(t))
-			s := New(repo, nil, newStubbedTwitch(t, stubUserJSON), Config{OwnerTwitchID: ownerTwitchID}, discardLog())
-			if ownerTwitchID == "" {
-				openOwnerSetup(t, s)
+			if tc.seedOwner {
+				if _, err := repo.UpsertUser(ctx, &repository.User{ID: "owner-1", Login: "owner", DisplayName: "Owner", Role: "owner"}); err != nil {
+					t.Fatalf("seed owner: %v", err)
+				}
 			}
-
-			res, err := s.HandleOAuthCallback(ctx, "code", "https://app/callback", "verifier", "")
-			if err != nil {
-				t.Fatalf("HandleOAuthCallback: %v", err)
+			s := New(repo, nil, newStubbedTwitch(t, stubUserJSON), Config{OwnerTwitchID: tc.ownerTwitchID}, discardLog())
+			if tc.openSetup {
+				if raw, err := s.OpenOwnerSetup(ctx); err != nil || raw != "" {
+					t.Fatalf("OpenOwnerSetup = %q, %v; want nothing opened", raw, err)
+				}
 			}
-			if res.User.Role != "viewer" {
-				t.Fatalf("first sign-in role = %q, want viewer", res.User.Role)
-			}
-			stored, err := repo.GetUser(ctx, "twitch-1")
-			if err != nil || stored.Role != "viewer" {
-				t.Fatalf("persisted user = %+v, %v; want viewer", stored, err)
+			if user := signIn(t, s, "code"); user.Role != "viewer" {
+				t.Fatalf("first sign-in = %q, want viewer", user.Role)
 			}
 		})
+	}
+}
+
+func TestHandleOAuthCallback_ClaimWindowKeepsTheWhitelist(t *testing.T) {
+	ctx := context.Background()
+	repo := sqliteadapter.New(testdb.NewSQLiteDB(t))
+	s := New(repo, nil, newPerCodeTwitch(t), Config{WhitelistEnabled: true}, discardLog())
+	openOwnerSetup(t, s)
+
+	_, err := s.HandleOAuthCallback(ctx, "c1", "https://app/callback", "verifier", "")
+	var denied *ErrLoginDenied
+	if !errors.As(err, &denied) || denied.Reason != "not_whitelisted" {
+		t.Fatalf("unlisted sign-in in the claim window err = %v, want not_whitelisted", err)
+	}
+	if err := repo.AddToWhitelist(ctx, "twitch-c2"); err != nil {
+		t.Fatal(err)
+	}
+	if user := signIn(t, s, "c2"); user.Role != "owner" {
+		t.Fatalf("whitelisted first sign-in = %q, want owner", user.Role)
+	}
+}
+
+func TestHandleOAuthCallback_OwnerAppearingDuringClaimWindowLeavesAnOrdinarySignIn(t *testing.T) {
+	ctx := context.Background()
+	repo := sqliteadapter.New(testdb.NewSQLiteDB(t))
+	s := New(repo, nil, newStubbedTwitch(t, stubUserJSON), Config{}, discardLog())
+	raw := openOwnerSetup(t, s)
+	if _, err := repo.UpsertUser(ctx, &repository.User{ID: "owner-1", Login: "owner", DisplayName: "Owner", Role: "owner"}); err != nil {
+		t.Fatalf("seed owner: %v", err)
+	}
+
+	if user := signIn(t, s, "code"); user.Role != "viewer" {
+		t.Fatalf("sign-in once an owner exists = %q, want viewer", user.Role)
+	}
+	if ok, err := repo.IsWhitelisted(ctx, "twitch-1"); err != nil || ok {
+		t.Fatalf("abandoned claim left the user whitelisted: %v, %v", ok, err)
+	}
+	_, err := s.HandleOAuthCallback(ctx, "code", "https://app/callback", "verifier", raw)
+	requireInviteInvalid(t, err)
+}
+
+func TestHandleOAuthCallback_ConcurrentFirstSignInsGrantOneOwner(t *testing.T) {
+	ctx := context.Background()
+	repo := sqliteadapter.New(testdb.NewSQLiteDB(t))
+	s := New(repo, nil, newPerCodeTwitch(t), Config{}, discardLog())
+	openOwnerSetup(t, s)
+
+	const signIns = 8
+	errs := make([]error, signIns)
+	var wg sync.WaitGroup
+	for i := range signIns {
+		wg.Go(func() {
+			_, errs[i] = s.HandleOAuthCallback(ctx, fmt.Sprintf("c%d", i), "https://app/callback", "verifier", "")
+		})
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("sign-in %d: %v", i, err)
+		}
+	}
+	users, err := repo.ListUsers(ctx)
+	if err != nil {
+		t.Fatalf("ListUsers: %v", err)
+	}
+	owners := 0
+	for _, u := range users {
+		if u.Role == "owner" {
+			owners++
+		}
+	}
+	if owners != 1 || len(users) != signIns {
+		t.Fatalf("owners = %d, users = %d; want exactly one owner among %d accounts", owners, len(users), signIns)
 	}
 }
 
@@ -172,7 +312,9 @@ func TestHandleOAuthCallback_OwnerSetupPromotesExistingViewer(t *testing.T) {
 	ctx := context.Background()
 	repo := sqliteadapter.New(testdb.NewSQLiteDB(t))
 	s := New(repo, nil, newStubbedTwitch(t, stubUserJSON), Config{}, discardLog())
+	advance := stopClock(s)
 	raw := openOwnerSetup(t, s)
+	advance(OwnerClaimWindow)
 	if _, err := s.HandleOAuthCallback(ctx, "code", "https://app/callback", "verifier", ""); err != nil {
 		t.Fatalf("sign in before claiming: %v", err)
 	}
@@ -283,28 +425,40 @@ func (r whitelistFailureRepo) WithTx(ctx context.Context, fn func(repository.Rep
 	})
 }
 
-func TestHandleOAuthCallback_FailedOwnerSetupClaimCanRetry(t *testing.T) {
-	ctx := context.Background()
-	repo := sqliteadapter.New(testdb.NewSQLiteDB(t))
-	failures := 1
-	s := New(whitelistFailureRepo{Repository: repo, failures: &failures}, nil, newStubbedTwitch(t, stubUserJSON), Config{}, discardLog())
-	raw := openOwnerSetup(t, s)
+func TestHandleOAuthCallback_FailedOwnerClaimCanRetry(t *testing.T) {
+	for _, viaLink := range []bool{true, false} {
+		name := "first sign-in"
+		if viaLink {
+			name = "setup link"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			repo := sqliteadapter.New(testdb.NewSQLiteDB(t))
+			failures := 1
+			s := New(whitelistFailureRepo{Repository: repo, failures: &failures}, nil, newStubbedTwitch(t, stubUserJSON), Config{}, discardLog())
+			raw := openOwnerSetup(t, s)
+			token := ""
+			if viaLink {
+				token = raw
+			}
 
-	_, err := s.HandleOAuthCallback(ctx, "code", "https://app/callback", "verifier", raw)
-	var denied *ErrLoginDenied
-	if err == nil || errors.As(err, &denied) {
-		t.Fatalf("claim on failed write err = %v, want a storage error", err)
-	}
-	if _, err := repo.GetUser(ctx, "twitch-1"); !errors.Is(err, repository.ErrNotFound) {
-		t.Fatalf("failed claim persisted a user, GetUser err = %v", err)
-	}
+			_, err := s.HandleOAuthCallback(ctx, "code", "https://app/callback", "verifier", token)
+			var denied *ErrLoginDenied
+			if err == nil || errors.As(err, &denied) {
+				t.Fatalf("claim on failed write err = %v, want a storage error", err)
+			}
+			if _, err := repo.GetUser(ctx, "twitch-1"); !errors.Is(err, repository.ErrNotFound) {
+				t.Fatalf("failed claim persisted a user, GetUser err = %v", err)
+			}
 
-	res, err := s.HandleOAuthCallback(ctx, "code", "https://app/callback", "verifier", raw)
-	if err != nil {
-		t.Fatalf("retry claim: %v", err)
-	}
-	if res.User.Role != "owner" {
-		t.Fatalf("retried claim role = %q, want owner", res.User.Role)
+			res, err := s.HandleOAuthCallback(ctx, "code", "https://app/callback", "verifier", token)
+			if err != nil {
+				t.Fatalf("retry claim: %v", err)
+			}
+			if res.User.Role != "owner" {
+				t.Fatalf("retried claim role = %q, want owner", res.User.Role)
+			}
+		})
 	}
 }
 
@@ -338,13 +492,16 @@ func TestOwnerSetupChecksForAnOwnerWithoutListingUsers(t *testing.T) {
 	}
 }
 
-// An operator who signs in before setting OWNER_TWITCH_ID to their own ID has
-// a viewer account, and no setup link is logged once the ID is set.
+// An operator who signs in after the claim window and only then sets
+// OWNER_TWITCH_ID to their own ID has a viewer account, and no setup opens
+// once the ID is set.
 func TestHandleOAuthCallback_ConfiguredOwnerClaimsUnownedServerFromExistingAccount(t *testing.T) {
 	ctx := context.Background()
 	repo := sqliteadapter.New(testdb.NewSQLiteDB(t))
 	unconfigured := New(repo, nil, newStubbedTwitch(t, stubUserJSON), Config{}, discardLog())
+	advance := stopClock(unconfigured)
 	openOwnerSetup(t, unconfigured)
+	advance(OwnerClaimWindow)
 	if res, err := unconfigured.HandleOAuthCallback(ctx, "code", "https://app/callback", "verifier", ""); err != nil || res.User.Role != "viewer" {
 		t.Fatalf("sign-in before configuring the owner = %+v, %v; want viewer", res, err)
 	}
