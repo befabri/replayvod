@@ -15,7 +15,7 @@ import (
 	"github.com/befabri/replayvod/server/internal/background"
 
 	"github.com/befabri/replayvod/server/internal/repository"
-	"github.com/befabri/replayvod/server/internal/server/api/middleware"
+	"github.com/befabri/replayvod/server/internal/server/api/connlimit"
 	"github.com/befabri/replayvod/server/internal/waveform"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -37,8 +37,6 @@ const (
 	waveformRetryAfter = 30 * time.Second
 )
 
-var errWaveformUserLimit = errors.New("waveform builds for this user exhausted")
-
 type WaveformGenerator = waveform.Generator
 
 type AudioWaveformResponse = waveform.Response
@@ -47,9 +45,9 @@ type AudioWaveformResponse = waveform.Response
 // capacity; only distinct builds count against the runner and their starter.
 type waveformFlights struct {
 	runner *background.Runner
+	users  *connlimit.Limiter
 	mu     sync.Mutex
 	calls  map[string]*waveformFlight
-	owners map[string]int
 }
 
 type waveformFlight struct {
@@ -64,30 +62,27 @@ func newWaveformFlights() *waveformFlights {
 		runner: background.New(map[string]background.Limit{
 			"waveform": {Running: waveformRunning, Queued: waveformQueued, Timeout: waveformTimeout},
 		}),
-		calls:  make(map[string]*waveformFlight),
-		owners: make(map[string]int),
+		users: connlimit.New(waveformRunning+waveformQueued, waveformPerUser),
+		calls: make(map[string]*waveformFlight),
 	}
 }
 
 // Do joins or starts the build for key. A started build continues after ctx
 // ends, and its run is bounded by waveformTimeout. The session user in ctx is
-// charged for a started build; without one only the shared bounds apply.
+// charged for a started build until it settles.
 func (f *waveformFlights) Do(ctx context.Context, key string, fn func(context.Context) (AudioWaveformResponse, int, error)) (AudioWaveformResponse, int, error) {
-	var owner string
-	if user := middleware.GetUser(ctx); user != nil {
-		owner = user.ID
-	}
 	f.mu.Lock()
 	if call := f.calls[key]; call != nil {
 		f.mu.Unlock()
 		return waitForWaveformFlight(ctx, call)
 	}
-	if owner != "" && f.owners[owner] >= waveformPerUser {
+	release, err := f.users.Acquire(connlimit.UserKey(ctx))
+	if err != nil {
 		f.mu.Unlock()
-		return AudioWaveformResponse{}, http.StatusTooManyRequests, errWaveformUserLimit
+		return AudioWaveformResponse{}, connlimit.Status(err), err
 	}
 	call := &waveformFlight{done: make(chan struct{})}
-	err := f.runner.StartQueued("waveform", key+"/"+uuid.NewString(), func(buildCtx context.Context) error {
+	err = f.runner.StartQueued("waveform", key+"/"+uuid.NewString(), func(buildCtx context.Context) error {
 		call.resp, call.status, call.err = fn(buildCtx)
 		return call.err
 	}, func(runErr error) {
@@ -99,24 +94,18 @@ func (f *waveformFlights) Do(ctx context.Context, key string, fn func(context.Co
 		if f.calls[key] == call {
 			delete(f.calls, key)
 		}
-		if owner != "" {
-			if f.owners[owner]--; f.owners[owner] == 0 {
-				delete(f.owners, owner)
-			}
-		}
 		f.mu.Unlock()
+		release()
 	})
 	if err != nil {
 		f.mu.Unlock()
+		release()
 		if errors.Is(err, background.ErrCapacity) {
 			return AudioWaveformResponse{}, http.StatusServiceUnavailable, err
 		}
 		return AudioWaveformResponse{}, http.StatusInternalServerError, err
 	}
 	f.calls[key] = call
-	if owner != "" {
-		f.owners[owner]++
-	}
 	f.mu.Unlock()
 	return waitForWaveformFlight(ctx, call)
 }
@@ -155,7 +144,7 @@ func (h *StreamHandler) streamAudioWaveform(w http.ResponseWriter, r *http.Reque
 			http.Error(w, "client closed request", statusClientClosed)
 			return
 		}
-		if errors.Is(err, background.ErrCapacity) || errors.Is(err, errWaveformUserLimit) {
+		if connlimit.Refused(err) || errors.Is(err, background.ErrCapacity) {
 			w.Header().Set("Retry-After", strconv.Itoa(int(waveformRetryAfter.Seconds())))
 			http.Error(w, http.StatusText(status), status)
 			return

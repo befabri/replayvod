@@ -15,7 +15,6 @@ import (
 	"github.com/befabri/replayvod/server/internal/mediastore"
 	"github.com/befabri/replayvod/server/internal/repository"
 	"github.com/befabri/replayvod/server/internal/server/api/connlimit"
-	"github.com/befabri/replayvod/server/internal/server/api/middleware"
 	"github.com/befabri/replayvod/server/internal/storage"
 	"github.com/befabri/replayvod/server/internal/storagekeys"
 	"github.com/befabri/replayvod/server/internal/videodownload"
@@ -151,7 +150,7 @@ func (h *StreamHandler) streamPlayback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid video id", http.StatusBadRequest)
 		return
 	}
-	release, ok := h.admitStream(w, r, sessionClient(r))
+	release, ok := h.admitStream(w, r, connlimit.UserKey(r.Context()))
 	if !ok {
 		return
 	}
@@ -298,7 +297,7 @@ func (h *StreamHandler) streamPart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid part index", http.StatusBadRequest)
 		return
 	}
-	release, ok := h.admitStream(w, r, sessionClient(r))
+	release, ok := h.admitStream(w, r, connlimit.UserKey(r.Context()))
 	if !ok {
 		return
 	}
@@ -321,22 +320,7 @@ func (h *StreamHandler) admitStream(w http.ResponseWriter, r *http.Request, clie
 	if r.Method == http.MethodHead {
 		return func() {}, true
 	}
-	release, err := h.streams.Acquire(client)
-	if err != nil {
-		status := connlimit.Status(err)
-		http.Error(w, http.StatusText(status), status)
-		return nil, false
-	}
-	return release, true
-}
-
-// sessionClient keys streams by the authenticated user, so all of a user's
-// sessions share one allowance.
-func sessionClient(r *http.Request) string {
-	if user := middleware.GetUser(r.Context()); user != nil {
-		return "user:" + user.ID
-	}
-	return "user:"
+	return h.streams.Admit(w, client)
 }
 
 // maybeKickBuild lets later views retry failures or evictions; the builder owns

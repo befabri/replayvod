@@ -4,9 +4,12 @@
 package connlimit
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"sync"
+
+	"github.com/befabri/replayvod/server/internal/server/api/middleware"
 )
 
 // Errors returned by Acquire.
@@ -59,6 +62,31 @@ func (l *Limiter) release(key string) {
 	}
 }
 
+// Admit acquires a slot for key, or answers the request with Refuse and
+// reports false.
+func (l *Limiter) Admit(w http.ResponseWriter, key string) (release func(), ok bool) {
+	release, err := l.Acquire(key)
+	if err != nil {
+		Refuse(w, err)
+		return nil, false
+	}
+	return release, true
+}
+
+// UserKey keys a limit by the session user, so all of a user's sessions share
+// one allowance. Requests without a session share the empty key.
+func UserKey(ctx context.Context) string {
+	if user := middleware.GetUser(ctx); user != nil {
+		return "user:" + user.ID
+	}
+	return ""
+}
+
+// Refused reports whether err is a refusal from Acquire.
+func Refused(err error) bool {
+	return errors.Is(err, ErrClientFull) || errors.Is(err, ErrServerFull)
+}
+
 // Status returns 429 for ErrClientFull, since the client can free its own
 // connections, and 503 for a full server.
 func Status(err error) int {
@@ -66,4 +94,10 @@ func Status(err error) int {
 		return http.StatusTooManyRequests
 	}
 	return http.StatusServiceUnavailable
+}
+
+// Refuse answers a request that Acquire turned away.
+func Refuse(w http.ResponseWriter, err error) {
+	status := Status(err)
+	http.Error(w, http.StatusText(status), status)
 }

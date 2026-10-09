@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/befabri/replayvod/server/internal/server/api/connlimit"
-	"github.com/befabri/replayvod/server/internal/server/api/middleware"
 	"github.com/befabri/trpcgo"
 	"github.com/coder/websocket"
 )
@@ -75,10 +74,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// The tRPC client retries a refused handshake with exponential backoff.
-	release, err := h.limits.Acquire(connectionKey(r))
-	if err != nil {
-		status := connlimit.Status(err)
-		http.Error(w, http.StatusText(status), status)
+	release, ok := h.limits.Admit(w, connlimit.UserKey(r.Context()))
+	if !ok {
 		return
 	}
 	defer release()
@@ -108,15 +105,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		c.heartbeat()
 	}()
 	c.read()
-}
-
-// connectionKey returns the authenticated user's ID, so all of a user's
-// sessions share one allowance.
-func connectionKey(r *http.Request) string {
-	if user := middleware.GetUser(r.Context()); user != nil {
-		return user.ID
-	}
-	return ""
 }
 
 // Protocol-level pings are answered by browsers independently of JavaScript

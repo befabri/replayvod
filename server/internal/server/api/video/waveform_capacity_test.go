@@ -12,8 +12,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/befabri/replayvod/server/internal/background"
 	"github.com/befabri/replayvod/server/internal/repository"
+	"github.com/befabri/replayvod/server/internal/server/api/connlimit"
 	"github.com/befabri/replayvod/server/internal/server/api/middleware"
 	"github.com/go-chi/chi/v5"
 )
@@ -103,15 +103,18 @@ func TestWaveformFlightsRefuseDistinctBuildsBeyondCapacity(t *testing.T) {
 		total := waveformRunning + waveformQueued
 		results := make(chan waveformFlightTestResult, total+1)
 		do := func(key string) {
-			resp, status, err := flights.Do(t.Context(), key, held.build)
+			// Each build has its own viewer, so only the shared bound applies.
+			ctx := middleware.WithUser(t.Context(), &repository.User{ID: key})
+			resp, status, err := flights.Do(ctx, key, held.build)
 			results <- waveformFlightTestResult{resp: resp, status: status, err: err}
 		}
 		for i := range total {
 			go do("recording-" + strconv.Itoa(i))
 		}
 		synctest.Wait()
-		if _, status, err := flights.Do(t.Context(), "one-more", held.build); status != http.StatusServiceUnavailable || !errors.Is(err, background.ErrCapacity) {
-			t.Fatalf("build beyond capacity = %d %v, want 503 and ErrCapacity", status, err)
+		newcomer := middleware.WithUser(t.Context(), &repository.User{ID: "newcomer"})
+		if _, status, err := flights.Do(newcomer, "one-more", held.build); status != http.StatusServiceUnavailable || !connlimit.Refused(err) {
+			t.Fatalf("build beyond capacity = %d %v, want 503 and a refusal", status, err)
 		}
 		go do("recording-0")
 		synctest.Wait()
@@ -151,7 +154,7 @@ func TestWaveformFlightsCapEachViewer(t *testing.T) {
 			go do(alice, "alice-"+strconv.Itoa(i))
 		}
 		synctest.Wait()
-		if _, status, err := flights.Do(alice, "alice-extra", held.build); status != http.StatusTooManyRequests || !errors.Is(err, errWaveformUserLimit) {
+		if _, status, err := flights.Do(alice, "alice-extra", held.build); status != http.StatusTooManyRequests || !errors.Is(err, connlimit.ErrClientFull) {
 			t.Fatalf("viewer beyond its cap = %d %v, want 429", status, err)
 		}
 		go do(alice, "alice-0")
@@ -195,7 +198,8 @@ func TestAudioWaveformRefusalsAdvertiseRetryAfter(t *testing.T) {
 			t.Fatalf("capped viewer = %d Retry-After %q, want 429 and %s", rec.Code, rec.Header().Get("Retry-After"), retryAfter)
 		}
 		for i := range waveformRunning + waveformQueued - waveformPerUser {
-			hold(t.Context(), "other-"+strconv.Itoa(i))
+			other := "other-" + strconv.Itoa(i)
+			hold(middleware.WithUser(t.Context(), &repository.User{ID: other}), other)
 		}
 		synctest.Wait()
 		if rec := serveWaveform(t.Context(), router, "bob"); rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != retryAfter {
@@ -231,11 +235,25 @@ func TestAudioWaveformBuildOutlivesViewerUntilTimeout(t *testing.T) {
 			t.Fatalf("wedged decode stopped by %v, want its deadline", err)
 		}
 		synctest.Wait()
-		h.waveformFlights.mu.Lock()
-		owners := len(h.waveformFlights.owners)
-		h.waveformFlights.mu.Unlock()
-		if used := h.waveformFlights.runner.Used("waveform"); used != 0 || owners != 0 {
-			t.Fatalf("timed-out build kept %d slots and %d viewer charges", used, owners)
+		if used := h.waveformFlights.runner.Used("waveform"); used != 0 {
+			t.Fatalf("timed-out build kept %d slots", used)
 		}
+		// The viewer's whole allowance is free again, so all of it can be held.
+		alice := middleware.WithUser(t.Context(), &repository.User{ID: "alice"})
+		held := newHeldWaveformBuild(t)
+		refused := make(chan int, waveformPerUser)
+		for i := range waveformPerUser {
+			go func() {
+				if _, status, _ := h.waveformFlights.Do(alice, "after-timeout-"+strconv.Itoa(i), held.build); status != http.StatusOK {
+					refused <- status
+				}
+			}()
+		}
+		synctest.Wait()
+		if len(refused) != 0 || int(held.builds.Load()) != waveformPerUser {
+			t.Fatalf("viewer after a timed-out build got %d of %d builds, %d refused", held.builds.Load(), waveformPerUser, len(refused))
+		}
+		held.unblock()
+		synctest.Wait()
 	})
 }

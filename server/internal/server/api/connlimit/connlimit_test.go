@@ -3,8 +3,12 @@ package connlimit
 import (
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"testing"
+
+	"github.com/befabri/replayvod/server/internal/repository"
+	"github.com/befabri/replayvod/server/internal/server/api/middleware"
 )
 
 func TestLimiterChecksClientBeforeServer(t *testing.T) {
@@ -55,5 +59,50 @@ func TestLimiterReleasesOnceAndForgetsIdleClients(t *testing.T) {
 	}
 	if _, err := l.Acquire("dave"); !errors.Is(err, ErrServerFull) {
 		t.Fatalf("connection past the server limit after a repeated release: %v", err)
+	}
+}
+
+func TestUserKeySharesOneAllowanceAcrossSessions(t *testing.T) {
+	alice := middleware.WithUser(t.Context(), &repository.User{ID: "alice"})
+	if got := UserKey(alice); got != "user:alice" {
+		t.Fatalf("UserKey(alice) = %q", got)
+	}
+	if got := UserKey(t.Context()); got != "" {
+		t.Fatalf("UserKey without a session = %q, want the shared empty key", got)
+	}
+}
+
+func TestAdmitAnswersRefusals(t *testing.T) {
+	l := New(2, 1)
+	if _, ok := l.Admit(httptest.NewRecorder(), "alice"); !ok {
+		t.Fatal("first connection refused")
+	}
+	for _, tc := range []struct {
+		key  string
+		want int
+	}{
+		{"alice", http.StatusTooManyRequests},
+		{"bob", 0},
+		{"carol", http.StatusServiceUnavailable},
+	} {
+		rec := httptest.NewRecorder()
+		release, ok := l.Admit(rec, tc.key)
+		if tc.want == 0 {
+			if !ok || release == nil || rec.Code != http.StatusOK || rec.Body.Len() != 0 {
+				t.Fatalf("Admit(%s) = %v, wrote %d %q; want admitted untouched", tc.key, ok, rec.Code, rec.Body.String())
+			}
+			continue
+		}
+		if ok || release != nil || rec.Code != tc.want {
+			t.Fatalf("Admit(%s) = %v, wrote %d; want refused with %d", tc.key, ok, rec.Code, tc.want)
+		}
+	}
+}
+
+func TestRefusedRecognizesOnlyAdmissionErrors(t *testing.T) {
+	for err, want := range map[error]bool{ErrClientFull: true, ErrServerFull: true, errors.New("other"): false} {
+		if got := Refused(err); got != want {
+			t.Errorf("Refused(%v) = %v, want %v", err, got, want)
+		}
 	}
 }
