@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/befabri/replayvod/server/internal/background"
 	"github.com/befabri/replayvod/server/internal/mediastore"
 	"github.com/befabri/replayvod/server/internal/repository"
 	"github.com/befabri/replayvod/server/internal/server/api/connlimit"
@@ -335,7 +336,14 @@ func (h *StreamHandler) maybeKickBuild(videoID int64) {
 	if h.builder == nil || h.storageWriteUnavailable() != nil {
 		return
 	}
-	if err := h.builder.StartBuild(context.Background(), videoID); err != nil {
+	err := h.builder.StartBuild(context.Background(), videoID)
+	switch {
+	case err == nil:
+	case errors.Is(err, background.ErrCapacity):
+		// A full queue is back-pressure: the recording plays from its parts
+		// and the next play asks again.
+		h.log.Debug("playback build queue full", "video_id", videoID)
+	default:
 		h.log.Warn("playback build admission failed", "video_id", videoID, "error", err)
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/befabri/replayvod/server/internal/background"
 	"github.com/befabri/replayvod/server/internal/repository"
 	"github.com/befabri/replayvod/server/internal/storage"
 	"github.com/befabri/replayvod/server/internal/videodownload"
@@ -25,13 +26,14 @@ import (
 type fakeBuilder struct {
 	mu    sync.Mutex
 	calls []int64
+	err   error
 }
 
 func (f *fakeBuilder) StartBuild(_ context.Context, videoID int64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, videoID)
-	return nil
+	return f.err
 }
 
 func (f *fakeBuilder) videoIDs() []int64 {
@@ -429,6 +431,27 @@ func TestStreamSignedPart_doesNotKickBuild(t *testing.T) {
 
 	if n := len(builder.videoIDs()); n != 0 {
 		t.Fatalf("signed download kicked %d builds, want 0", n)
+	}
+}
+
+// A full build queue is routine back-pressure: the recording plays from its
+// parts and a later play asks again, so only other refusals warn.
+func TestMaybeKickBuild_fullQueueIsNotAWarning(t *testing.T) {
+	for _, tc := range []struct {
+		err   error
+		warns int
+	}{
+		{background.ErrCapacity, 0},
+		{fmt.Errorf("start: %w", background.ErrCapacity), 0},
+		{errors.New("playback builder unavailable"), 1},
+	} {
+		logs := &capturingHandler{}
+		repo := &signedRepo{video: doneVideo()}
+		h := NewStreamHandler(repo, streamMedia(t, repo, &signedStorage{}, nil, nil), nil, slog.New(logs), WithPlaybackBuilder(&fakeBuilder{err: tc.err}))
+		h.maybeKickBuild(42)
+		if got := logs.countWarn("playback build"); got != tc.warns {
+			t.Errorf("StartBuild error %v logged %d warnings, want %d", tc.err, got, tc.warns)
+		}
 	}
 }
 
