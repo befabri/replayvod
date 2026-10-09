@@ -1,4 +1,4 @@
-development = true
+development = false
 
 [server]
 poll_interval_minutes = 1

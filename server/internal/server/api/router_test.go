@@ -492,6 +492,42 @@ func TestSetupRouterServesConfiguredDashboardDir(t *testing.T) {
 	}
 }
 
+func TestRouterNeverServesProfiler(t *testing.T) {
+	// Development mode starts the tRPC type watcher, which reads and writes
+	// relative to the working directory.
+	t.Chdir(t.TempDir())
+	for _, development := range []bool{false, true} {
+		t.Run(fmt.Sprintf("development=%v", development), func(t *testing.T) {
+			repo := sqliteadapter.New(testdb.NewSQLiteDB(t))
+			log := slog.New(slog.NewTextHandler(io.Discard, nil))
+			cfg := &config.Config{
+				App: config.AppConfig{Development: development},
+				Env: config.Environment{
+					HMACSecret:  routerWebhookSecret,
+					CallbackURL: "http://localhost:8080/api/v1/auth/twitch/callback",
+					FrontendURL: "http://localhost:3000",
+				},
+				ServerMode: config.ServerModeConfig{Source: config.ServerModeConfigSourceUnset},
+			}
+			bus := eventbus.New()
+			eventProcessor := schedulesvc.NewEventProcessor(repo, nil, nil, nil, bus, log)
+			router, closeTRPC := SetupRouter(cfg, repo, nil, nil, nil, nil, nil, bus, eventProcessor, nil, nil, log, testRecordingServices(t, cfg, repo, bus, log))
+			t.Cleanup(func() {
+				if err := closeTRPC(); err != nil {
+					t.Errorf("close tRPC router: %v", err)
+				}
+			})
+			for _, path := range []string{"/debug", "/debug/pprof/", "/debug/pprof/goroutine?debug=1", "/debug/pprof/cmdline", "/debug/vars"} {
+				rr := httptest.NewRecorder()
+				router.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, path, nil))
+				if rr.Code != http.StatusNotFound {
+					t.Errorf("GET %s = %d, want 404", path, rr.Code)
+				}
+			}
+		})
+	}
+}
+
 func TestTRPCMutationTrustsPublicBaseOriginBehindProxy(t *testing.T) {
 	repo := sqliteadapter.New(testdb.NewSQLiteDB(t))
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))

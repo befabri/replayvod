@@ -32,6 +32,8 @@ task dev
 
 The Go server listens on port 8080 and the dashboard on [http://localhost:3000](http://localhost:3000). Vite proxies `/api/*` and `/trpc/*` to the server.
 
+`task dev` runs the server with `DEVELOPMENT=true`. Development mode regenerates the dashboard's tRPC types, adds stack traces to API errors, and serves pprof on `127.0.0.1:6060`.
+
 ## Build
 
 ```bash

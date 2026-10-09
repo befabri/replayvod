@@ -9,7 +9,7 @@ These tables show the values in the supplied `server/config.toml`, or the server
 
 | Key | Default | Effect |
 | --- | ------- | ------ |
-| `development` | `true` in the supplied file | Enable development diagnostics and timeouts. The Docker image overrides this with `DEVELOPMENT=false`. The server default when omitted is `false`. |
+| `development` | `false` | Enable development features: tRPC stack traces, dashboard type generation, trust for the Vite origin `http://localhost:3000`, and pprof on `127.0.0.1:6060`. `task dev` sets `DEVELOPMENT=true`, and the Docker image sets `DEVELOPMENT=false`. |
 
 ## `[server]`
 

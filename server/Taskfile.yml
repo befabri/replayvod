@@ -22,6 +22,8 @@ tasks:
 
   dev:
     desc: Run the server in development mode
+    env:
+      DEVELOPMENT: "true"
     cmds:
       - go run ./cmd/server
 

@@ -37,6 +37,8 @@ type Server struct {
 	httpServer    *http.Server
 	closeRouter   func() error
 	recordings    *api.RecordingServices
+	profiler      *http.Server
+	profilerAddr  string
 }
 
 // NewServer requires the shared recording services used by background workers.
@@ -60,6 +62,7 @@ func NewServer(cfg *config.Config, repo repository.Repository, sessionMgr *sessi
 		webhook:       webhook,
 		playbackCache: playbackCache,
 		log:           log,
+		profilerAddr:  defaultProfilerAddr,
 	}
 }
 
@@ -83,6 +86,9 @@ func (s *Server) Start(ready chan<- error) {
 		Handler:     router,
 		ReadTimeout: 15 * time.Second,
 		IdleTimeout: 60 * time.Second,
+	}
+	if s.cfg.App.Development {
+		s.startProfiler()
 	}
 
 	notifyReady(ready, nil)
@@ -116,6 +122,9 @@ func (s *Server) Stop() {
 		} else {
 			s.log.Info("Server gracefully stopped")
 		}
+	}
+	if s.profiler != nil {
+		_ = s.profiler.Close()
 	}
 	if s.closeRouter != nil {
 		if err := s.closeRouter(); err != nil {

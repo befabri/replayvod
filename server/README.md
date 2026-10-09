@@ -241,7 +241,7 @@ Requires Go 1.26.9+, [Task](https://taskfile.dev/), and ffmpeg on `$PATH`.
 ```bash
 cp .env.example .env        # fill in Twitch credentials and SESSION_SECRET
 
-task dev                    # go run ./cmd/server (port 8080)
+task dev                    # DEVELOPMENT=true go run ./cmd/server (port 8080, pprof on 127.0.0.1:6060)
 task build                  # produces ./server
 task                        # list every task
 ```

@@ -53,10 +53,9 @@ func loadConfig(path string) (*Config, error) {
 	return config, nil
 }
 
-// applyEnvOverrides lets specific environment variables win over config.toml.
-// Today only DEVELOPMENT: the Docker image sets it false so the published image
-// runs in production mode regardless of the baked config.toml, while local runs
-// (no env var) keep the config.toml value.
+// applyEnvOverrides lets environment variables win over config.toml. The
+// Docker image sets DEVELOPMENT=false so a mounted config.toml cannot enable
+// development mode.
 func applyEnvOverrides(app *AppConfig, env Environment) {
 	if env.DevelopmentOverride != nil {
 		app.Development = *env.DevelopmentOverride

@@ -25,6 +25,16 @@ func TestShippedConfigUsesKnownKeysAndRestartDefault(t *testing.T) {
 	}
 }
 
+func TestShippedConfigDisablesDevelopment(t *testing.T) {
+	app := getDefaultAppConfig()
+	if _, err := toml.DecodeFile("../../config.toml", &app); err != nil {
+		t.Fatal(err)
+	}
+	if app.Development {
+		t.Fatal("shipped config.toml enables development mode")
+	}
+}
+
 func TestDevelopmentEnvironmentOverridesTOML(t *testing.T) {
 	for _, fileValue := range []string{"true", "false"} {
 		for _, override := range []string{"", "true", "false"} {

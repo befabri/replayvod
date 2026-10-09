@@ -106,11 +106,6 @@ func SetupRouter(cfg *config.Config, repo repository.Repository, sessionMgr *ses
 	r := chi.NewRouter()
 	trustedBrowserOrigins := cfg.TrustedBrowserOrigins()
 
-	// Mount the standard /debug paths expected by go tool pprof.
-	if cfg.App.Development {
-		r.Mount("/debug", chimiddleware.Profiler())
-	}
-
 	authSvc := auth.New(repo, sessionMgr, twitchClient, auth.Config{
 		WhitelistEnabled: cfg.Env.WhitelistEnabled,
 		OwnerTwitchID:    cfg.Env.OwnerTwitchID,

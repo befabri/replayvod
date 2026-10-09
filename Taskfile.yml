@@ -71,6 +71,8 @@ tasks:
     desc: Run the Go server with live-reload via `go run`
     aliases: [server]
     prefix: server
+    env:
+      DEVELOPMENT: "true"
     cmds:
       - go run ./cmd/server
 
