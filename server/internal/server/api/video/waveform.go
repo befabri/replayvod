@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"strconv"
@@ -36,6 +37,8 @@ const (
 	waveformTimeout    = time.Hour
 	waveformRetryAfter = 30 * time.Second
 )
+
+var errWaveformTimedOut = errors.New("audio waveform build timed out")
 
 type WaveformGenerator = waveform.Generator
 
@@ -84,6 +87,12 @@ func (f *waveformFlights) Do(ctx context.Context, key string, fn func(context.Co
 	call := &waveformFlight{done: make(chan struct{})}
 	err = f.runner.StartQueued("waveform", key+"/"+uuid.NewString(), func(buildCtx context.Context) error {
 		call.resp, call.status, call.err = fn(buildCtx)
+		// The build's deadline, not a viewer, ended the work, so its cause must
+		// not read as a departed caller.
+		if call.err != nil && errors.Is(buildCtx.Err(), context.DeadlineExceeded) {
+			call.status = http.StatusServiceUnavailable
+			call.err = fmt.Errorf("%w after %s: %v", errWaveformTimedOut, waveformTimeout, call.err)
+		}
 		return call.err
 	}, func(runErr error) {
 		if runErr != nil && call.err == nil {

@@ -3,6 +3,8 @@ package video
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -15,6 +17,7 @@ import (
 	"github.com/befabri/replayvod/server/internal/repository"
 	"github.com/befabri/replayvod/server/internal/server/api/connlimit"
 	"github.com/befabri/replayvod/server/internal/server/api/middleware"
+	"github.com/befabri/replayvod/server/internal/storage"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -54,9 +57,23 @@ func (g *wedgedWaveformGenerator) Generate(ctx context.Context, _ string, _ floa
 	return nil, errors.New("waveform ffmpeg failed: signal: killed")
 }
 
+// probeAbandonedAtDeadline fails the way a storage probe does when the build's
+// context ends: tagged as abandoned by its caller.
+type probeAbandonedAtDeadline struct{}
+
+func (probeAbandonedAtDeadline) Generate(ctx context.Context, _ string, _ float64, _ int) ([]float32, error) {
+	<-ctx.Done()
+	return nil, fmt.Errorf("%w: %w: %w", storage.ErrUnreachable, storage.ErrCallerGone, ctx.Err())
+}
+
 // waveformCapacityServer serves one uncached audio recording, with the session
 // user taken from testUserHeader.
 func waveformCapacityServer(t *testing.T, generator WaveformGenerator) (*StreamHandler, http.Handler) {
+	t.Helper()
+	return loggedWaveformCapacityServer(t, generator, testClientLogger())
+}
+
+func loggedWaveformCapacityServer(t *testing.T, generator WaveformGenerator, log *slog.Logger) (*StreamHandler, http.Handler) {
 	t.Helper()
 	store := &signedStorage{bodies: map[string][]byte{"videos/vod-42-01.m4a": []byte("audio-part")}}
 	video := doneVideo()
@@ -64,7 +81,7 @@ func waveformCapacityServer(t *testing.T, generator WaveformGenerator) (*StreamH
 	repo := &signedRepo{video: video, parts: []repository.VideoPart{
 		{PartIndex: 1, Filename: "vod-42-01.m4a", DurationSeconds: 2, SizeBytes: 10},
 	}}
-	h := NewStreamHandler(repo, streamMedia(t, repo, store, nil, nil), nil, testClientLogger(), WithWaveformGenerator(generator))
+	h := NewStreamHandler(repo, streamMedia(t, repo, store, nil, nil), nil, log, WithWaveformGenerator(generator))
 	t.Cleanup(func() {
 		if err := h.Close(); err != nil {
 			t.Error(err)
@@ -255,5 +272,19 @@ func TestAudioWaveformBuildOutlivesViewerUntilTimeout(t *testing.T) {
 		}
 		held.unblock()
 		synctest.Wait()
+	})
+}
+
+func TestAudioWaveformTimeoutIsNotReportedAsADepartedViewer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logs := &capturingHandler{}
+		_, router := loggedWaveformCapacityServer(t, probeAbandonedAtDeadline{}, slog.New(logs))
+		rec := serveWaveform(t.Context(), router, "alice")
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("viewer still waiting at the build deadline = %d, want 503", rec.Code)
+		}
+		if got := logs.countAtLeast(slog.LevelError); got != 1 {
+			t.Fatalf("timed-out build logged %d errors, want 1", got)
+		}
 	})
 }
