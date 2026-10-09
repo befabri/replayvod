@@ -12,8 +12,9 @@ import (
 )
 
 // OpenOwnerSetup returns a single-use invitation token that makes its redeemer
-// owner, or "" when OwnerTwitchID is set or an owner already exists. The token
-// lives only in memory, so each start replaces it until ownership is claimed.
+// owner, or "" when an owner already exists or OwnerTwitchID is set, since that
+// account claims an unowned server by signing in. The token lives only in
+// memory, so each start replaces it until ownership is claimed.
 func (s *Service) OpenOwnerSetup(ctx context.Context) (string, error) {
 	if s.cfg.OwnerTwitchID != "" {
 		return "", nil

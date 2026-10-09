@@ -337,3 +337,52 @@ func TestOwnerSetupChecksForAnOwnerWithoutListingUsers(t *testing.T) {
 		t.Fatalf("claimed role = %q, want owner", res.User.Role)
 	}
 }
+
+// An operator who signs in before setting OWNER_TWITCH_ID to their own ID has
+// a viewer account, and no setup link is logged once the ID is set.
+func TestHandleOAuthCallback_ConfiguredOwnerClaimsUnownedServerFromExistingAccount(t *testing.T) {
+	ctx := context.Background()
+	repo := sqliteadapter.New(testdb.NewSQLiteDB(t))
+	unconfigured := New(repo, nil, newStubbedTwitch(t, stubUserJSON), Config{}, discardLog())
+	openOwnerSetup(t, unconfigured)
+	if res, err := unconfigured.HandleOAuthCallback(ctx, "code", "https://app/callback", "verifier", ""); err != nil || res.User.Role != "viewer" {
+		t.Fatalf("sign-in before configuring the owner = %+v, %v; want viewer", res, err)
+	}
+
+	restarted := New(repo, nil, newStubbedTwitch(t, stubUserJSON), Config{OwnerTwitchID: "twitch-1"}, discardLog())
+	if raw, err := restarted.OpenOwnerSetup(ctx); err != nil || raw != "" {
+		t.Fatalf("OpenOwnerSetup with OWNER_TWITCH_ID set = %q, %v; want no link", raw, err)
+	}
+	res, err := restarted.HandleOAuthCallback(ctx, "code", "https://app/callback", "verifier", "")
+	if err != nil {
+		t.Fatalf("configured owner sign-in: %v", err)
+	}
+	if res.User.Role != "owner" {
+		t.Fatalf("configured owner role = %q, want owner", res.User.Role)
+	}
+	if stored, err := repo.GetUser(ctx, "twitch-1"); err != nil || stored.Role != "owner" {
+		t.Fatalf("persisted configured owner = %+v, %v; want owner", stored, err)
+	}
+}
+
+func TestHandleOAuthCallback_ConfiguredOwnerKeepsRoleOnClaimedServer(t *testing.T) {
+	ctx := context.Background()
+	repo := sqliteadapter.New(testdb.NewSQLiteDB(t))
+	for _, u := range []repository.User{
+		{ID: "owner-1", Login: "owner", DisplayName: "Owner", Role: "owner"},
+		{ID: "twitch-1", Login: "streamer", DisplayName: "Streamer", Role: "viewer"},
+	} {
+		if _, err := repo.UpsertUser(ctx, &u); err != nil {
+			t.Fatalf("seed user: %v", err)
+		}
+	}
+	s := New(repo, nil, newStubbedTwitch(t, stubUserJSON), Config{OwnerTwitchID: "twitch-1"}, discardLog())
+
+	res, err := s.HandleOAuthCallback(ctx, "code", "https://app/callback", "verifier", "")
+	if err != nil {
+		t.Fatalf("HandleOAuthCallback: %v", err)
+	}
+	if res.User.Role != "viewer" {
+		t.Fatalf("configured account role on a claimed server = %q, want viewer kept", res.User.Role)
+	}
+}

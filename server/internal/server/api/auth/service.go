@@ -28,8 +28,9 @@ func (e *ErrLoginDenied) Error() string { return "auth: login denied: " + e.Reas
 
 type Config struct {
 	WhitelistEnabled bool
-	// OwnerTwitchID grants the owner role on login. When it is empty,
-	// ownership is claimed through OpenOwnerSetup.
+	// OwnerTwitchID makes a new account with this ID owner, and an existing
+	// one owner while the server has none. When it is empty, ownership is
+	// claimed through OpenOwnerSetup.
 	OwnerTwitchID string
 }
 
@@ -165,7 +166,32 @@ func (s *Service) upsertOAuthUser(ctx context.Context, repo repository.Repositor
 	if err != nil {
 		return nil, fmt.Errorf("upsert user: %w", err)
 	}
+	if err := s.claimConfiguredOwnership(ctx, repo, upserted); err != nil {
+		return nil, err
+	}
 	return upserted, nil
+}
+
+// claimConfiguredOwnership makes the account OwnerTwitchID names owner while
+// the server has none, so an operator who signed in before setting the ID is
+// not locked out. A server that already has an owner keeps its roles.
+func (s *Service) claimConfiguredOwnership(ctx context.Context, repo repository.Repository, u *repository.User) error {
+	if s.cfg.OwnerTwitchID == "" || u.ID != s.cfg.OwnerTwitchID || u.Role == middleware.RoleOwner {
+		return nil
+	}
+	claimed, err := repo.HasUserWithRole(ctx, middleware.RoleOwner)
+	if err != nil {
+		return fmt.Errorf("check for an owner: %w", err)
+	}
+	if claimed {
+		return nil
+	}
+	if err := repo.UpdateUserRole(ctx, u.ID, middleware.RoleOwner); err != nil {
+		return fmt.Errorf("grant configured owner role: %w", err)
+	}
+	u.Role = middleware.RoleOwner
+	s.log.Info("configured owner claimed the server", "twitch_id", u.ID, "login", u.Login)
+	return nil
 }
 
 // resolveRole never makes a new user owner unless OwnerTwitchID names them, so
