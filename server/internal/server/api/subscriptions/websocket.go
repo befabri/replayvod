@@ -14,11 +14,19 @@ import (
 	"sync"
 	"time"
 
+	"github.com/befabri/replayvod/server/internal/server/api/connlimit"
+	"github.com/befabri/replayvod/server/internal/server/api/middleware"
 	"github.com/befabri/trpcgo"
 	"github.com/coder/websocket"
 )
 
-const maxSubscriptions = 32
+const (
+	maxSubscriptions = 32
+	// A dashboard tab holds one connection. A dropped connection stays counted
+	// until its heartbeat fails, so a reconnecting tab briefly holds two.
+	maxConnectionsPerUser = 32
+	maxConnections        = 512
+)
 
 // Handler serves only subscriptions. Queries and mutations retain the HTTP
 // transport and its CSRF, batching, response-header, and keepalive behavior.
@@ -26,6 +34,7 @@ type Handler struct {
 	router            *trpcgo.Router
 	procedures        *trpcgo.ProcedureMap
 	origins           map[string]bool
+	limits            *connlimit.Limiter
 	mu                sync.Mutex
 	connections       map[*websocket.Conn]context.CancelFunc
 	closed            bool
@@ -34,7 +43,7 @@ type Handler struct {
 }
 
 func NewHandler(router *trpcgo.Router, origins []string) *Handler {
-	h := &Handler{router: router, procedures: router.BuildProcedureMap(), origins: make(map[string]bool), connections: make(map[*websocket.Conn]context.CancelFunc)}
+	h := &Handler{router: router, procedures: router.BuildProcedureMap(), origins: make(map[string]bool), limits: connlimit.New(maxConnections, maxConnectionsPerUser), connections: make(map[*websocket.Conn]context.CancelFunc)}
 	h.heartbeatInterval = 25 * time.Second
 	h.heartbeatTimeout = 10 * time.Second
 	for _, origin := range origins {
@@ -65,6 +74,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// The tRPC client retries a refused handshake with exponential backoff.
+	release, err := h.limits.Acquire(connectionKey(r))
+	if err != nil {
+		status := connlimit.Status(err)
+		http.Error(w, http.StatusText(status), status)
+		return
+	}
+	defer release()
 	// Origin was checked above, including scheme for configured external origins.
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
@@ -91,6 +108,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		c.heartbeat()
 	}()
 	c.read()
+}
+
+// connectionKey returns the authenticated user's ID, so all of a user's
+// sessions share one allowance.
+func connectionKey(r *http.Request) string {
+	if user := middleware.GetUser(r.Context()); user != nil {
+		return user.ID
+	}
+	return ""
 }
 
 // Protocol-level pings are answered by browsers independently of JavaScript

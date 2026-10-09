@@ -229,6 +229,11 @@ func routedMethods(routes chi.Routes) []string {
 	return slices.Sorted(maps.Keys(seen))
 }
 
+// maxSSEConnections caps subscriptions served over SSE across all users, as
+// trpcgo has no per-user limit. The dashboard subscribes over WebSocket and
+// never competes for these.
+const maxSSEConnections = 512
+
 func setupTRPCRouter(cfg *config.Config, repo repository.Repository, sessionMgr *session.Manager, authenticator *middleware.Authenticator, twitchClient *twitch.Client, dl *downloader.Service, hydrator *streammeta.Hydrator, store storage.Storage, bus *eventbus.Buses, authSvc *auth.Service, scheduleSvc *schedulesvc.Service, webhookDispatcher *recordingwebhook.Dispatcher, recordings *RecordingServices, log *slog.Logger) *trpcgo.Router {
 	opts := []trpcgo.Option{
 		trpcgo.WithContextCreator(middleware.WithContextCreator),
@@ -236,6 +241,7 @@ func setupTRPCRouter(cfg *config.Config, repo repository.Repository, sessionMgr 
 		trpcgo.WithBatching(true),
 		// Dashboard views exceed the default batch limit of 10; 50 still bounds request work.
 		trpcgo.WithMaxBatchSize(50),
+		trpcgo.WithSSEMaxConnections(maxSSEConnections),
 		trpcgo.WithMethodOverride(true),
 		trpcgo.WithDev(cfg.App.Development),
 		trpcgo.WithErrorFormatter(func(input trpcgo.ErrorFormatterInput) any {
