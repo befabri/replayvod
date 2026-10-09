@@ -141,6 +141,9 @@ fi
 if [ "$cmd" = compose ]; then
   shift
   printf 'docker compose %s\n' "$*" >> "${FAKE_DOCKER_LOG:?}"
+  case " $* " in
+    *' logs '*) [ -n "${FAKE_SERVER_LOG:-}" ] && cat "$FAKE_SERVER_LOG" ;;
+  esac
   exit 0
 fi
 
@@ -158,6 +161,9 @@ if [ "$cmd" = version ]; then
 fi
 
 printf 'docker-compose %s\n' "$*" >> "${FAKE_DOCKER_LOG:?}"
+case " $* " in
+  *' logs '*) [ -n "${FAKE_SERVER_LOG:-}" ] && cat "$FAKE_SERVER_LOG" ;;
+esac
 exit 0
 EOF
 
@@ -385,25 +391,93 @@ test_starts_with_default_sqlite_profile() {
   pass 'starts complete install with default sqlite profile'
 }
 
+# server_log writes compose log lines colored the way the server's tint handler
+# colors them, one server start per argument: link-<token> logs an owner setup
+# link, claimed logs none, and partial never finishes starting.
+server_log() {
+  file=$1
+  shift
+  esc=$(printf '\033')
+  : > "$file"
+  for start in "$@"; do
+    printf 'replayvod-sqlite-1  | 10:00:00.000 %s[92mINF%s[0m Server starting %s[2maddress=%s[0m0.0.0.0:8080\n' "$esc" "$esc" "$esc" "$esc" >> "$file"
+    case $start in
+      link-*)
+        printf 'replayvod-sqlite-1  | 10:00:00.100 %s[93mWRN%s[0m Owner setup link: open it and sign in with Twitch to claim this server %s[2murl=%s[0mhttp://localhost:8080/invite/%s\n' "$esc" "$esc" "$esc" "$esc" "${start#link-}" >> "$file"
+        ;;
+    esac
+    if [ "$start" != partial ]; then
+      printf 'replayvod-sqlite-1  | 10:00:00.200 %s[92mINF%s[0m Server started %s[2maddress=%s[0m0.0.0.0:8080\n' "$esc" "$esc" "$esc" "$esc" >> "$file"
+    fi
+  done
+}
+
+make_ownerless_fixture() {
+  make_fixture_repo "$1" omit with-creds
+  sed -i 's/^OWNER_TWITCH_ID=.*/OWNER_TWITCH_ID=/' "$1/server/.env.example"
+  git -C "$1" add server/.env.example
+  git -C "$1" commit -m 'clear owner fixture' >/dev/null
+}
+
 test_owner_id_is_optional_non_interactive() {
   dir=$(case_dir optional-owner)
   repo="$dir/repo"
   app="$dir/home/replayvod"
-  make_fixture_repo "$repo" omit with-creds
-  sed -i 's/^OWNER_TWITCH_ID=.*/OWNER_TWITCH_ID=/' "$repo/server/.env.example"
-  git -C "$repo" add server/.env.example
-  git -C "$repo" commit -m 'clear owner fixture' >/dev/null
+  make_ownerless_fixture "$repo"
   make_fake_bin "$dir/fake-bin"
+  server_log "$dir/server.log" link-0123abcd
 
-  status=$(run_installer "$dir" "$repo" "$app")
+  status=$(run_installer "$dir" "$repo" "$app" FAKE_SERVER_LOG="$dir/server.log")
 
   assert_eq "$status" 0 'optional owner status'
   assert_env_value "$app/server/.env" OWNER_TWITCH_ID ''
   assert_file_contains "$dir/docker.log" '--profile sqlite pull' 'pulls image before owner setup'
   assert_file_contains "$dir/docker.log" '--profile sqlite up -d' 'starts before owner setup'
-  assert_file_contains "$dir/stdout" 'owner setup link' 'owner setup link hint'
-  assert_file_contains "$dir/stdout" '--profile sqlite logs replayvod-sqlite' 'owner setup link command'
+  assert_file_contains "$dir/docker.log" '--profile sqlite logs --no-color replayvod-sqlite' 'reads the server log'
+  assert_file_contains "$dir/stdout" '^  http://localhost:8080/invite/0123abcd$' 'prints the logged owner setup link'
   pass 'owner id is optional for non-interactive installs'
+}
+
+test_claimed_server_prints_no_setup_link() {
+  dir=$(case_dir claimed-owner)
+  repo="$dir/repo"
+  app="$dir/home/replayvod"
+  make_ownerless_fixture "$repo"
+  make_fake_bin "$dir/fake-bin"
+  server_log "$dir/server.log" link-0123abcd claimed
+
+  status=$(run_installer "$dir" "$repo" "$app" FAKE_SERVER_LOG="$dir/server.log")
+
+  assert_eq "$status" 0 'claimed server status'
+  assert_file_not_contains "$dir/stdout" 'invite/' 'an earlier start link is not printed'
+  assert_file_not_contains "$dir/stdout" 'owner setup link' 'claimed server gets no setup link hint'
+  pass 'claimed server prints no owner setup link'
+}
+
+test_unready_server_points_to_its_log() {
+  dir=$(case_dir unready-owner)
+  repo="$dir/repo"
+  app="$dir/home/replayvod"
+  make_ownerless_fixture "$repo"
+  make_fake_bin "$dir/fake-bin"
+  server_log "$dir/server.log" partial
+
+  status=$(run_installer "$dir" "$repo" "$app" FAKE_SERVER_LOG="$dir/server.log" REPLAYVOD_START_TIMEOUT=0)
+
+  assert_eq "$status" 0 'unready server status'
+  assert_file_contains "$dir/stdout" 'has not finished starting' 'unready server explains the missing link'
+  assert_file_contains "$dir/stdout" '--profile sqlite logs replayvod-sqlite' 'unready server shows the log command'
+  pass 'unready server points to its log for the owner setup link'
+}
+
+# The installer reads these server log lines, so renaming one must fail here.
+test_server_logs_what_installer_reads() {
+  server_dir="$SCRIPT_DIR/../../../server"
+  assert_file_contains "$server_dir/cmd/server/main.go" '"Server starting"' 'server logs its start'
+  assert_file_contains "$server_dir/cmd/server/main.go" '"Server started"' 'server logs that it started'
+  assert_file_contains "$server_dir/internal/server/api/router.go" '"Owner setup link: ' 'server logs the owner setup link'
+  assert_file_contains "$server_dir/internal/server/api/router.go" '"url", invite' 'server logs the link as url'
+  pass 'server logs the lines the installer reads'
 }
 
 test_profile_prompt_selects_postgres() {
@@ -595,6 +669,9 @@ test_missing_credentials_non_interactive
 test_preserves_postgres_profile
 test_starts_with_default_sqlite_profile
 test_owner_id_is_optional_non_interactive
+test_claimed_server_prints_no_setup_link
+test_unready_server_points_to_its_log
+test_server_logs_what_installer_reads
 test_profile_prompt_selects_postgres
 test_prompt_retry_and_skip_start
 test_invalid_profile_fails_before_start

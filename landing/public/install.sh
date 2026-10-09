@@ -269,6 +269,29 @@ compose_command_text() {
   fi
 }
 
+# owner_setup_link prints the owner setup link from the server's latest start,
+# or nothing when that start logged none because the server has an owner. An
+# earlier start's link may already be claimed, so only the latest start counts.
+# It fails when the server has not finished starting in time.
+owner_setup_link() {
+  esc=$(printf '\033')
+  waited=0
+  while :; do
+    latest=$(compose_run --env-file server/.env --profile "$PROFILE" logs --no-color "replayvod-$PROFILE" 2>/dev/null |
+      sed "s/${esc}\[[0-9;]*m//g" |
+      awk '/Server starting/ { start = "" } { start = start $0 "\n" } END { printf "%s", start }')
+    case $latest in
+      *'Server started'*)
+        printf '%s\n' "$latest" | sed -n 's/.*Owner setup link.*url=\([^[:space:]]*\).*/\1/p' | tail -n 1
+        return 0
+        ;;
+    esac
+    [ "$waited" -lt "${REPLAYVOD_START_TIMEOUT:-60}" ] || return 1
+    sleep 1
+    waited=$((waited + 1))
+  done
+}
+
 need git
 need docker
 
@@ -381,5 +404,11 @@ if [ -z "$base_url" ]; then
 fi
 printf '\nReplayVOD is starting at %s\n' "$base_url"
 if [ -z "$(get_env OWNER_TWITCH_ID)" ]; then
-  printf '\nClaim ownership with the one-time owner setup link in the server log:\n\n  %s\n' "$(compose_command_text logs "replayvod-$PROFILE")"
+  if link=$(owner_setup_link); then
+    if [ -n "$link" ]; then
+      printf '\nOpen this one-time owner setup link and sign in with Twitch to claim the server:\n\n  %s\n' "$link"
+    fi
+  else
+    printf '\nReplayVOD has not finished starting. Until someone claims the server, its log holds a one-time owner setup link:\n\n  %s\n' "$(compose_command_text logs "replayvod-$PROFILE")"
+  fi
 fi
