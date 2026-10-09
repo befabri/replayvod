@@ -163,6 +163,7 @@ type Querier interface {
 	// alias and a clobbered DeleteVideoParts). One-line form sidesteps
 	// the parser bug.
 	HasFinalizedVideoParts(ctx context.Context, videoID int64) (int64, error)
+	HasUserWithRole(ctx context.Context, role string) (bool, error)
 	// @at: see CloseOtherOpenVideoTitleSpans for the timestamp Valuer.
 	InsertVideoCategorySpan(ctx context.Context, arg InsertVideoCategorySpanParams) error
 	InsertVideoMetadataChange(ctx context.Context, arg InsertVideoMetadataChangeParams) (int64, error)

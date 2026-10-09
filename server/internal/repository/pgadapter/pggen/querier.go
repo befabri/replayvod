@@ -169,6 +169,7 @@ type Querier interface {
 	// before any watchable output" from "some parts saved before the run
 	// failed", which becomes the partial completion_kind on the row.
 	HasFinalizedVideoParts(ctx context.Context, videoID int64) (bool, error)
+	HasUserWithRole(ctx context.Context, role string) (bool, error)
 	// Records one observed channel.update event for a recording. The
 	// caller (RecordVideoMetadataChange in the adapter) is responsible
 	// for upserting the title and category rows first inside the same

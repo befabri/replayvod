@@ -563,6 +563,10 @@ func (a *PGAdapter) HasFinalizedVideoParts(ctx context.Context, videoID int64) (
 	return a.queries.HasFinalizedVideoParts(ctx, videoID)
 }
 
+func (a *PGAdapter) HasUserWithRole(ctx context.Context, role string) (bool, error) {
+	return a.queries.HasUserWithRole(ctx, role)
+}
+
 func (a *PGAdapter) IsWhitelisted(ctx context.Context, twitchUserID string) (bool, error) {
 	return a.queries.IsWhitelisted(ctx, twitchUserID)
 }

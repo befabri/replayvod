@@ -5,7 +5,6 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/befabri/replayvod/server/internal/invite"
 	"github.com/befabri/replayvod/server/internal/repository"
@@ -19,7 +18,7 @@ func (s *Service) OpenOwnerSetup(ctx context.Context) (string, error) {
 	if s.cfg.OwnerTwitchID != "" {
 		return "", nil
 	}
-	claimed, err := hasOwner(ctx, s.repo)
+	claimed, err := s.repo.HasUserWithRole(ctx, middleware.RoleOwner)
 	if err != nil || claimed {
 		return "", err
 	}
@@ -48,7 +47,7 @@ func (s *Service) claimOwnership(ctx context.Context, raw string, profile *repos
 		if err := tx.AddToWhitelist(ctx, profile.ID); err != nil {
 			return fmt.Errorf("whitelist owner: %w", err)
 		}
-		claimed, err := hasOwner(ctx, tx)
+		claimed, err := tx.HasUserWithRole(ctx, middleware.RoleOwner)
 		if err != nil {
 			return err
 		}
@@ -76,12 +75,4 @@ func (s *Service) claimOwnership(ctx context.Context, raw string, profile *repos
 	}
 	s.log.Info("ownership claimed", "twitch_id", user.ID, "login", user.Login)
 	return user, true, nil
-}
-
-func hasOwner(ctx context.Context, repo repository.Repository) (bool, error) {
-	users, err := repo.ListUsers(ctx)
-	if err != nil {
-		return false, fmt.Errorf("list users: %w", err)
-	}
-	return slices.ContainsFunc(users, func(u repository.User) bool { return u.Role == middleware.RoleOwner }), nil
 }

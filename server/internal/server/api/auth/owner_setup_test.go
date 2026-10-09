@@ -94,18 +94,18 @@ func TestOpenOwnerSetup(t *testing.T) {
 	}
 }
 
-type listUsersFailureRepo struct {
+type ownerLookupFailureRepo struct {
 	repository.Repository
 	err error
 }
 
-func (r listUsersFailureRepo) ListUsers(context.Context) ([]repository.User, error) {
-	return nil, r.err
+func (r ownerLookupFailureRepo) HasUserWithRole(context.Context, string) (bool, error) {
+	return false, r.err
 }
 
 func TestOpenOwnerSetup_LookupFailureOpensNothing(t *testing.T) {
 	lookupErr := errors.New("db down")
-	s := New(listUsersFailureRepo{err: lookupErr}, nil, nil, Config{}, discardLog())
+	s := New(ownerLookupFailureRepo{err: lookupErr}, nil, nil, Config{}, discardLog())
 	raw, err := s.OpenOwnerSetup(context.Background())
 	if raw != "" || !errors.Is(err, lookupErr) {
 		t.Fatalf("OpenOwnerSetup = (%q, %v), want no token and the lookup error", raw, err)
@@ -305,5 +305,35 @@ func TestHandleOAuthCallback_FailedOwnerSetupClaimCanRetry(t *testing.T) {
 	}
 	if res.User.Role != "owner" {
 		t.Fatalf("retried claim role = %q, want owner", res.User.Role)
+	}
+}
+
+// noUserListingRepo fails ListUsers, which owner checks must not need.
+type noUserListingRepo struct {
+	repository.Repository
+}
+
+func (noUserListingRepo) ListUsers(context.Context) ([]repository.User, error) {
+	return nil, errors.New("owner checks must not load every account")
+}
+
+func (r noUserListingRepo) WithTx(ctx context.Context, fn func(repository.Repository) error) error {
+	return r.Repository.WithTx(ctx, func(tx repository.Repository) error {
+		return fn(noUserListingRepo{tx})
+	})
+}
+
+func TestOwnerSetupChecksForAnOwnerWithoutListingUsers(t *testing.T) {
+	ctx := context.Background()
+	repo := sqliteadapter.New(testdb.NewSQLiteDB(t))
+	s := New(noUserListingRepo{repo}, nil, newStubbedTwitch(t, stubUserJSON), Config{}, discardLog())
+	raw := openOwnerSetup(t, s)
+
+	res, err := s.HandleOAuthCallback(ctx, "code", "https://app/callback", "verifier", raw)
+	if err != nil {
+		t.Fatalf("claim with setup link: %v", err)
+	}
+	if res.User.Role != "owner" {
+		t.Fatalf("claimed role = %q, want owner", res.User.Role)
 	}
 }

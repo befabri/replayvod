@@ -568,6 +568,10 @@ func (a *SQLiteAdapter) HasFinalizedVideoParts(ctx context.Context, videoID int6
 	return v != 0, nil
 }
 
+func (a *SQLiteAdapter) HasUserWithRole(ctx context.Context, role string) (bool, error) {
+	return a.queries.HasUserWithRole(ctx, role)
+}
+
 func (a *SQLiteAdapter) IsWhitelisted(ctx context.Context, twitchUserID string) (bool, error) {
 	return a.queries.IsWhitelisted(ctx, twitchUserID)
 }

@@ -49,6 +49,17 @@ func (q *Queries) GetUserForUpdate(ctx context.Context, id string) (User, error)
 	return i, err
 }
 
+const hasUserWithRole = `-- name: HasUserWithRole :one
+SELECT EXISTS(SELECT 1 FROM users WHERE role = $1)
+`
+
+func (q *Queries) HasUserWithRole(ctx context.Context, role string) (bool, error) {
+	row := q.db.QueryRow(ctx, hasUserWithRole, role)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const listUserDisplayNames = `-- name: ListUserDisplayNames :many
 SELECT id, display_name FROM users WHERE id = ANY($1::text[])
 `

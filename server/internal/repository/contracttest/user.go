@@ -36,6 +36,17 @@ func testUserLookupAndWhitelist(t *testing.T, h Harness) {
 	if !seen["alice"] || !seen["bob"] {
 		t.Fatalf("users = %+v", users)
 	}
+	for role, want := range map[string]bool{"admin": true, "viewer": true, "owner": false} {
+		if got, err := repo.HasUserWithRole(ctx, role); err != nil || got != want {
+			t.Fatalf("HasUserWithRole(%q) = %v, %v; want %v", role, got, err, want)
+		}
+	}
+	if err := repo.UpdateUserRole(ctx, "bob", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := repo.HasUserWithRole(ctx, "owner"); err != nil || !got {
+		t.Fatalf("HasUserWithRole(owner) after promotion = %v, %v; want true", got, err)
+	}
 	// The bootstrap seed adds the owner on every start, so a repeat must be
 	// accepted rather than rejected as a duplicate.
 	for _, id := range []string{"w-1", "w-2", "w-1"} {

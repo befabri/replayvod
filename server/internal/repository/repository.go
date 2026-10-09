@@ -89,6 +89,7 @@ type Repository interface {
 	// UpsertUser refreshes profile fields and sets Role only on insert.
 	UpsertUser(ctx context.Context, u *User) (*User, error)
 	ListUsers(ctx context.Context) ([]User, error)
+	HasUserWithRole(ctx context.Context, role string) (bool, error)
 	ListUserDisplayNames(ctx context.Context, ids []string) (map[string]string, error)
 	UpdateUserRole(ctx context.Context, id string, role string) error
 

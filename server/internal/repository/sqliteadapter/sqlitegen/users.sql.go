@@ -53,6 +53,17 @@ func (q *Queries) GetUserForUpdate(ctx context.Context, id string) (User, error)
 	return i, err
 }
 
+const hasUserWithRole = `-- name: HasUserWithRole :one
+SELECT COUNT(*) > 0 FROM (SELECT 1 FROM users WHERE role = ? LIMIT 1)
+`
+
+func (q *Queries) HasUserWithRole(ctx context.Context, role string) (bool, error) {
+	row := q.db.QueryRowContext(ctx, hasUserWithRole, role)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const listUserDisplayNames = `-- name: ListUserDisplayNames :many
 SELECT id, display_name FROM users WHERE id IN (/*SLICE:ids*/?)
 `

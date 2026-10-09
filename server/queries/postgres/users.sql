@@ -21,6 +21,9 @@ RETURNING *;
 -- take; that account's next sign-in restores its current login.
 UPDATE users SET login = '~' || id, updated_at = NOW() WHERE login = $1 AND id <> $2;
 
+-- name: HasUserWithRole :one
+SELECT EXISTS(SELECT 1 FROM users WHERE role = $1);
+
 -- name: ListUsers :many
 SELECT * FROM users ORDER BY created_at DESC;
 
