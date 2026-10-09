@@ -196,6 +196,52 @@ func TestAuthenticationTransports(t *testing.T) {
 	}
 }
 
+// Identify fronts handlers that turn away anonymous callers themselves, so it
+// must pass every request on and bind the user only for a valid session.
+func TestIdentifyBindsSessionsAndPassesEveryRequestOn(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		noCookie   bool
+		sessionErr error
+		wantUser   bool
+	}{
+		{name: "authenticated", wantUser: true},
+		{name: "no cookie", noCookie: true},
+		{name: "revoked", sessionErr: repository.ErrNotFound},
+		{name: "session outage", sessionErr: errors.New("database connection failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			log := slog.New(slog.DiscardHandler)
+			repo := &authRepo{user: &repository.User{ID: "user", Role: RoleViewer}, sessionErr: tc.sessionErr}
+			mgr, err := session.NewManager(repo, "0123456789abcdef0123456789abcdef", false, log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := httptest.NewRequest(http.MethodGet, "/", nil)
+			created := httptest.NewRecorder()
+			tokens := &session.TwitchTokens{AccessToken: "access", RefreshToken: "refresh", ExpiresAt: time.Now().UTC().Add(time.Hour)}
+			if err := mgr.Create(r.Context(), created, repo.user.ID, tokens, r); err != nil {
+				t.Fatal(err)
+			}
+			if !tc.noCookie {
+				r.AddCookie(created.Result().Cookies()[0])
+			}
+			called := false
+			w := httptest.NewRecorder()
+			NewAuthenticator(mgr, repo, nil, log).Identify(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				called = true
+				if user := GetUser(r.Context()); (user == repo.user) != tc.wantUser || (user != nil) != tc.wantUser {
+					t.Errorf("bound user = %+v, want bound %v", user, tc.wantUser)
+				}
+				w.WriteHeader(http.StatusNoContent)
+			})).ServeHTTP(w, r)
+			if !called || w.Code != http.StatusNoContent {
+				t.Fatalf("Identify answered %d itself, want the request passed on", w.Code)
+			}
+		})
+	}
+}
+
 type helixRoundTrip func(*http.Request) (*http.Response, error)
 
 func (f helixRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

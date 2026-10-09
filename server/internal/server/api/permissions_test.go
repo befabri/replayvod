@@ -19,12 +19,13 @@ import (
 )
 
 type permissionHarness struct {
-	router http.Handler
-	bus    *eventbus.Buses
-	repo   repository.Repository
-	viewer *http.Cookie
-	admin  *http.Cookie
-	owner  *http.Cookie
+	router   http.Handler
+	bus      *eventbus.Buses
+	repo     repository.Repository
+	sessions *session.Manager
+	viewer   *http.Cookie
+	admin    *http.Cookie
+	owner    *http.Cookie
 }
 
 func newPermissionHarness(t *testing.T, trustedOrigins ...string) *permissionHarness {
@@ -55,12 +56,13 @@ func newPermissionHarness(t *testing.T, trustedOrigins ...string) *permissionHar
 		})
 	}
 	return &permissionHarness{
-		router: router,
-		bus:    bus,
-		repo:   repo,
-		viewer: mintSessionCookie(t, repo, sessionMgr, "perm-viewer-1", "viewer"),
-		admin:  mintSessionCookie(t, repo, sessionMgr, "perm-admin-1", "admin"),
-		owner:  mintSessionCookie(t, repo, sessionMgr, "perm-owner-1", "owner"),
+		router:   router,
+		bus:      bus,
+		repo:     repo,
+		sessions: sessionMgr,
+		viewer:   mintSessionCookie(t, repo, sessionMgr, "perm-viewer-1", "viewer"),
+		admin:    mintSessionCookie(t, repo, sessionMgr, "perm-admin-1", "admin"),
+		owner:    mintSessionCookie(t, repo, sessionMgr, "perm-owner-1", "owner"),
 	}
 }
 

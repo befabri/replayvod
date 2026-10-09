@@ -2,11 +2,14 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/befabri/replayvod/server/internal/server/api/subscriptions"
 )
 
 // sseResponse records an in-process SSE response. trpcgo counts a stream
@@ -29,13 +32,13 @@ type sseRequest struct {
 	done   chan struct{}
 }
 
-func openSSE(t *testing.T, h *permissionHarness) *sseRequest {
+func openSSE(t *testing.T, h *permissionHarness, cookie *http.Cookie) *sseRequest {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/trpc/stream.live", nil)
 	req.Header.Set("Origin", "http://example.com")
 	req.Header.Set("Accept", "text/event-stream")
-	req.AddCookie(h.viewer)
+	req.AddCookie(cookie)
 	s := &sseRequest{resp: &sseResponse{header: make(http.Header), connected: make(chan struct{})}, cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(s.done)
@@ -60,22 +63,43 @@ func (s *sseRequest) outcome(t *testing.T) bool {
 	}
 }
 
-func TestSSESubscriptionsAreCappedServerWide(t *testing.T) {
-	h := newPermissionHarness(t)
-	held := make([]*sseRequest, 0, maxSSEConnections)
-	for range maxSSEConnections {
-		s := openSSE(t, h)
+// holdSSE opens n streams as cookie's user, failing unless each streams.
+func holdSSE(t *testing.T, h *permissionHarness, cookie *http.Cookie, n int) []*sseRequest {
+	t.Helper()
+	held := make([]*sseRequest, 0, n)
+	for range n {
+		s := openSSE(t, h, cookie)
 		if !s.outcome(t) {
 			t.Fatalf("stream %d refused below the cap: status %d", len(held)+1, s.resp.status)
 		}
 		held = append(held, s)
 	}
-	if over := openSSE(t, h); over.outcome(t) || over.resp.status != http.StatusTooManyRequests {
-		t.Fatalf("stream past the cap: status %d, want 429", over.resp.status)
+	return held
+}
+
+func TestSSESubscriptionsAreCappedPerUser(t *testing.T) {
+	h := newPermissionHarness(t)
+	held := holdSSE(t, h, h.viewer, subscriptions.MaxConnectionsPerUser)
+	if over := openSSE(t, h, h.viewer); over.outcome(t) || over.resp.status != http.StatusTooManyRequests {
+		t.Fatalf("stream past the user cap: status %d, want 429", over.resp.status)
+	}
+	holdSSE(t, h, h.admin, 1)
+	held[0].cancel()
+	<-held[0].done
+	holdSSE(t, h, h.viewer, 1)
+}
+
+func TestSSESubscriptionsAreCappedServerWide(t *testing.T) {
+	h := newPermissionHarness(t)
+	var held []*sseRequest
+	for i := range subscriptions.MaxConnections / subscriptions.MaxConnectionsPerUser {
+		cookie := mintSessionCookie(t, h.repo, h.sessions, fmt.Sprintf("sse-viewer-%d", i), "viewer")
+		held = append(held, holdSSE(t, h, cookie, subscriptions.MaxConnectionsPerUser)...)
+	}
+	if over := openSSE(t, h, h.viewer); over.outcome(t) || over.resp.status != http.StatusServiceUnavailable {
+		t.Fatalf("stream past the server cap: status %d, want 503", over.resp.status)
 	}
 	held[0].cancel()
 	<-held[0].done
-	if s := openSSE(t, h); !s.outcome(t) || s.resp.status != http.StatusOK {
-		t.Fatalf("closed stream did not free its slot: status %d", s.resp.status)
-	}
+	holdSSE(t, h, h.viewer, 1)
 }

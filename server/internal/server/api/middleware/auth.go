@@ -97,6 +97,17 @@ func (a *Authenticator) HTTP(next http.Handler) http.Handler {
 	})
 }
 
+// Identify binds the session user like HTTP but passes every request on,
+// leaving the handler to reject a caller without a session.
+func (a *Authenticator) Identify(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if ctx, err := a.authenticate(r.Context(), r); err == nil {
+			r = r.WithContext(ctx)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func GetUser(ctx context.Context) *repository.User {
 	u, _ := ctx.Value(ctxKeyUser).(*repository.User)
 	return u

@@ -19,12 +19,14 @@ import (
 	"github.com/coder/websocket"
 )
 
+const maxSubscriptions = 32
+
+// Live connections over WebSocket and SSE share one allowance. A dashboard tab
+// holds one connection, and a dropped connection stays counted until its
+// heartbeat fails, so a reconnecting tab briefly holds two.
 const (
-	maxSubscriptions = 32
-	// A dashboard tab holds one connection. A dropped connection stays counted
-	// until its heartbeat fails, so a reconnecting tab briefly holds two.
-	maxConnectionsPerUser = 32
-	maxConnections        = 512
+	MaxConnectionsPerUser = 32
+	MaxConnections        = 512
 )
 
 // Handler serves only subscriptions. Queries and mutations retain the HTTP
@@ -42,7 +44,7 @@ type Handler struct {
 }
 
 func NewHandler(router *trpcgo.Router, origins []string) *Handler {
-	h := &Handler{router: router, procedures: router.BuildProcedureMap(), origins: make(map[string]bool), limits: connlimit.New(maxConnections, maxConnectionsPerUser), connections: make(map[*websocket.Conn]context.CancelFunc)}
+	h := &Handler{router: router, procedures: router.BuildProcedureMap(), origins: make(map[string]bool), limits: connlimit.New(MaxConnections, MaxConnectionsPerUser), connections: make(map[*websocket.Conn]context.CancelFunc)}
 	h.heartbeatInterval = 25 * time.Second
 	h.heartbeatTimeout = 10 * time.Second
 	for _, origin := range origins {

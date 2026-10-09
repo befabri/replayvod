@@ -166,16 +166,17 @@ func SetupRouter(cfg *config.Config, repo repository.Repository, sessionMgr *ses
 			log.Warn("invalid trusted origin for CSRF protection", "origin", origin, "error", err)
 		}
 	}
-	trpcHandler := trpc.NewHandler(trpcRouter, "/trpc",
-		trpc.WithPublicOrigins(trustedBrowserOrigins...),
-	)
+	const trpcPath = "/trpc"
 	wsHandler := subscriptions.NewHandler(trpcRouter, trustedBrowserOrigins)
-	r.With(authenticator.HTTP).Get("/trpc/ws", wsHandler.ServeHTTP)
+	trpcHandler := wsHandler.LimitSSE(trpcPath, authenticator.Identify)(trpc.NewHandler(trpcRouter, trpcPath,
+		trpc.WithPublicOrigins(trustedBrowserOrigins...),
+	))
+	r.With(authenticator.HTTP).Get(trpcPath+"/ws", wsHandler.ServeHTTP)
 	r.Group(func(r chi.Router) {
 		r.Use(csrfProtection.Handler)
 		// Register methods explicitly so CORS discovers them and chi rejects others with 405.
 		for _, method := range trpc.Methods() {
-			r.Method(method, "/trpc/*", trpcHandler)
+			r.Method(method, trpcPath+"/*", trpcHandler)
 		}
 	})
 
@@ -229,10 +230,9 @@ func routedMethods(routes chi.Routes) []string {
 	return slices.Sorted(maps.Keys(seen))
 }
 
-// maxSSEConnections caps subscriptions served over SSE across all users, as
-// trpcgo has no per-user limit. The dashboard subscribes over WebSocket and
-// never competes for these.
-const maxSSEConnections = 512
+// maxSSEConnections backs up the allowance subscriptions.LimitSSE shares with
+// WebSocket connections with trpcgo's own server-wide count.
+const maxSSEConnections = subscriptions.MaxConnections
 
 func setupTRPCRouter(cfg *config.Config, repo repository.Repository, sessionMgr *session.Manager, authenticator *middleware.Authenticator, twitchClient *twitch.Client, dl *downloader.Service, hydrator *streammeta.Hydrator, store storage.Storage, bus *eventbus.Buses, authSvc *auth.Service, scheduleSvc *schedulesvc.Service, webhookDispatcher *recordingwebhook.Dispatcher, recordings *RecordingServices, log *slog.Logger) *trpcgo.Router {
 	opts := []trpcgo.Option{
