@@ -188,6 +188,7 @@ func SetupRouter(cfg *config.Config, repo repository.Repository, sessionMgr *ses
 	}
 
 	root := chi.NewRouter()
+	root.Use(middleware.SecurityHeaders)
 	root.Use(chimiddleware.RequestID)
 	root.Use(middleware.CaptureTransportPeer)
 	root.Use(middleware.ClientIP(cfg.Env.TrustedProxyPrefixes))
