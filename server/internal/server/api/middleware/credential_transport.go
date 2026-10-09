@@ -12,8 +12,8 @@ import (
 
 type transportPeerKey struct{}
 
-// CaptureTransportPeer must precede proxy-address rewriting middleware. The
-// original peer is used only for the local HTTP exception, never forwarded IPs.
+// CaptureTransportPeer must precede ClientIP. The original peer is used only
+// for the local HTTP exception, never forwarded IPs.
 func CaptureTransportPeer(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := context.WithValue(r.Context(), transportPeerKey{}, r.RemoteAddr)

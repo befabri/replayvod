@@ -120,7 +120,7 @@ Grouped by purpose:
 | ----------- | --------- |
 | Database    | `DATABASE_DRIVER`, `POSTGRES_*`, `SQLITE_PATH` |
 | Twitch      | `TWITCH_CLIENT_ID`, `TWITCH_SECRET` |
-| HTTP        | `HOST`, `PORT`, `PUBLIC_BASE_URL`, `WEBHOOK_CALLBACK_URL` |
+| HTTP        | `HOST`, `PORT`, `PUBLIC_BASE_URL`, `WEBHOOK_CALLBACK_URL`, `TRUSTED_PROXIES` |
 | Security    | `SESSION_SECRET`, `WHITELIST_ENABLED`, `WHITELISTED_USER_IDS`, `OWNER_TWITCH_ID` |
 | Storage     | `VIDEO_DIR`, `THUMBNAIL_DIR`, `SCRATCH_DIR`, `DASHBOARD_DIR` |
 | Server mode | `SERVER_MODE` |

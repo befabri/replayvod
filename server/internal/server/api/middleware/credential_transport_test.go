@@ -3,9 +3,9 @@ package middleware
 import (
 	"context"
 	"crypto/tls"
-	chimiddleware "github.com/go-chi/chi/v5/middleware"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"testing"
 )
 
@@ -47,7 +47,8 @@ func TestCredentialRequestTransport(t *testing.T) {
 	}
 }
 
-func TestCredentialTransportUsesSocketPeerBeforeRealIP(t *testing.T) {
+func TestCredentialTransportUsesSocketPeerBehindTrustedProxy(t *testing.T) {
+	trustAll := []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0")}
 	for _, tc := range []struct {
 		name, peer, forwarded string
 		want                  bool
@@ -57,14 +58,18 @@ func TestCredentialTransportUsesSocketPeerBeforeRealIP(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var allowed bool
-			//nolint:staticcheck // Pin the peer guard against the production proxy-rewrite middleware.
-			handler := CaptureTransportPeer(chimiddleware.RealIP(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var resolved string
+			handler := CaptureTransportPeer(ClientIP(trustAll)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				resolved = r.RemoteAddr
 				allowed = credentialRequestAllowed(r, "")
 			})))
 			req := httptest.NewRequest(http.MethodPost, "http://localhost:8080/trpc/twitchPlayback.connect", nil)
 			req.RemoteAddr = tc.peer
 			req.Header.Set("X-Forwarded-For", tc.forwarded)
 			handler.ServeHTTP(httptest.NewRecorder(), req)
+			if resolved != tc.forwarded+":0" {
+				t.Fatalf("RemoteAddr = %q, want the forwarded client", resolved)
+			}
 			if allowed != tc.want {
 				t.Fatalf("allowed = %v, want %v", allowed, tc.want)
 			}

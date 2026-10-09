@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"runtime/debug"
 	"sync"
@@ -223,9 +224,9 @@ func (h *Handler) processNotification(ctx context.Context, notif *twitch.EventSu
 }
 
 func (h *Handler) logVerifyError(err error, r *http.Request) {
-	ip := r.Header.Get("X-Forwarded-For")
-	if ip == "" {
-		ip = r.RemoteAddr
+	ip := r.RemoteAddr
+	if host, _, splitErr := net.SplitHostPort(ip); splitErr == nil {
+		ip = host
 	}
 	switch {
 	case errors.Is(err, twitch.ErrEventSubSignatureMismatch):

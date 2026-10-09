@@ -203,7 +203,7 @@ func TestEnvExampleBlankValuesParseEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read .env.example: %v", err)
 	}
-	for _, key := range []string{"SESSION_SECRET", "WHITELISTED_USER_IDS", "OWNER_TWITCH_ID", "DASHBOARD_DIR"} {
+	for _, key := range []string{"SESSION_SECRET", "WHITELISTED_USER_IDS", "OWNER_TWITCH_ID", "DASHBOARD_DIR", "TRUSTED_PROXIES"} {
 		if got := values[key]; got != "" {
 			t.Fatalf(".env.example %s = %q, want empty; keep comments on their own lines so godotenv does not parse them as values", key, got)
 		}
@@ -318,6 +318,53 @@ func TestValidateEnvironmentRejectsInvalidTrustedOrigins(t *testing.T) {
 				t.Fatalf("error = %q, want TRUSTED_ORIGINS", err)
 			}
 		})
+	}
+}
+
+func TestValidateEnvironmentTrustedProxies(t *testing.T) {
+	env := &Environment{
+		SessionSecret:  "0123456789abcdef0123456789abcdef",
+		TrustedProxies: []string{" 127.0.0.1 ", "172.16.0.0/12", "10.1.2.3/8", "", "::1", "2001:db8::/32", "::ffff:192.0.2.1", "::ffff:198.51.100.0/120"},
+	}
+	if err := validateEnvironment(env); err != nil {
+		t.Fatalf("validateEnvironment = %v, want nil", err)
+	}
+	var got []string
+	for _, prefix := range env.TrustedProxyPrefixes {
+		got = append(got, prefix.String())
+	}
+	want := []string{"127.0.0.1/32", "172.16.0.0/12", "10.0.0.0/8", "::1/128", "2001:db8::/32", "192.0.2.1/32", "198.51.100.0/24"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("TrustedProxyPrefixes = %#v, want %#v", got, want)
+	}
+}
+
+func TestValidateEnvironmentRejectsInvalidTrustedProxies(t *testing.T) {
+	for _, entry := range []string{"proxy.example", "10.0.0.0/33", "10.0.0.256", "fe80::1%eth0", "10.0.0.1:8080", "*"} {
+		t.Run(entry, func(t *testing.T) {
+			env := &Environment{
+				SessionSecret:  "0123456789abcdef0123456789abcdef",
+				TrustedProxies: []string{"127.0.0.1", entry},
+			}
+			err := validateEnvironment(env)
+			if err == nil {
+				t.Fatal("validateEnvironment = nil, want trusted proxy error")
+			}
+			if !strings.Contains(err.Error(), "TRUSTED_PROXIES") || !strings.Contains(err.Error(), entry) {
+				t.Fatalf("error = %q, want TRUSTED_PROXIES and the entry", err)
+			}
+		})
+	}
+}
+
+func TestEnvironmentParsesTrustedProxiesList(t *testing.T) {
+	t.Setenv("TRUSTED_PROXIES", "127.0.0.1, 172.18.0.0/16")
+	var env Environment
+	if err := envparse.Parse(&env); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"127.0.0.1", " 172.18.0.0/16"}; !reflect.DeepEqual(env.TrustedProxies, want) {
+		t.Fatalf("TrustedProxies = %#v, want %#v", env.TrustedProxies, want)
 	}
 }
 

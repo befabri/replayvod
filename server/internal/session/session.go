@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -61,6 +62,9 @@ func (m *Manager) Create(ctx context.Context, w http.ResponseWriter, userID stri
 
 	ua := r.UserAgent()
 	ip := r.RemoteAddr
+	if host, _, err := net.SplitHostPort(ip); err == nil {
+		ip = host
+	}
 
 	sess := &repository.Session{
 		HashedID:        HashSessionID(rawID),

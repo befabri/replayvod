@@ -69,6 +69,16 @@ If you host the dashboard at a different origin from the API, add that origin:
 TRUSTED_ORIGINS=https://dashboard.example
 ```
 
+## Reverse proxy
+
+Behind a reverse proxy, set `TRUSTED_PROXIES` to the proxy's address:
+
+```text
+TRUSTED_PROXIES=127.0.0.1
+```
+
+ReplayVOD then records the visitor's address from `X-Forwarded-For` in sessions and logs. Without it, every request appears to come from the proxy. Under Docker Compose, the proxy reaches ReplayVOD from a Docker network address. Use the proxy container's address or the network's range, such as `172.16.0.0/12`.
+
 ## Server mode
 
 Leave `SERVER_MODE` empty to configure live detection in **System → EventSub**. Restart when the dashboard reports that a mode or URL change requires it.

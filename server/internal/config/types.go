@@ -1,5 +1,7 @@
 package config
 
+import "net/netip"
+
 // Environment contains infrastructure settings loaded from environment variables at startup.
 type Environment struct {
 	DatabaseDriver   string `env:"DATABASE_DRIVER" envDefault:"postgres"`
@@ -38,6 +40,11 @@ type Environment struct {
 	PublicBaseURL string `env:"PUBLIC_BASE_URL"`
 
 	TrustedOrigins []string `env:"TRUSTED_ORIGINS"`
+
+	// TrustedProxies lists the proxy IPs and CIDR ranges whose X-Forwarded-For
+	// header names the client. Validation parses it into TrustedProxyPrefixes.
+	TrustedProxies       []string       `env:"TRUSTED_PROXIES"`
+	TrustedProxyPrefixes []netip.Prefix `env:"-"`
 
 	// ServerMode accepts "off", "poll", "direct", or "relay"; empty enables app-managed configuration.
 	ServerMode string `env:"SERVER_MODE"`

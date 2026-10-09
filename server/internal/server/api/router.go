@@ -190,7 +190,7 @@ func SetupRouter(cfg *config.Config, repo repository.Repository, sessionMgr *ses
 	root := chi.NewRouter()
 	root.Use(chimiddleware.RequestID)
 	root.Use(middleware.CaptureTransportPeer)
-	root.Use(chimiddleware.RealIP)
+	root.Use(middleware.ClientIP(cfg.Env.TrustedProxyPrefixes))
 	root.Use(middleware.Logger(log))
 	root.Use(middleware.Recoverer(log))
 	// The method list is read from r, so CORS must be mounted here, after

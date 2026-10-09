@@ -3,6 +3,7 @@ package config
 import (
 	"bufio"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -37,6 +38,9 @@ func validateEnvironment(env *Environment) error {
 		return err
 	}
 	if err := validateTrustedOrigins(env); err != nil {
+		return err
+	}
+	if err := validateTrustedProxies(env); err != nil {
 		return err
 	}
 
@@ -74,6 +78,43 @@ func validateTrustedOrigins(env *Environment) error {
 		env.TrustedOrigins[i] = normalized
 	}
 	return nil
+}
+
+func validateTrustedProxies(env *Environment) error {
+	env.TrustedProxyPrefixes = nil
+	for _, entry := range env.TrustedProxies {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		prefix, ok := parseTrustedProxy(entry)
+		if !ok {
+			return fmt.Errorf("TRUSTED_PROXIES entry %q must be an IP address or CIDR range like 172.16.0.0/12", entry)
+		}
+		env.TrustedProxyPrefixes = append(env.TrustedProxyPrefixes, prefix)
+	}
+	return nil
+}
+
+// parseTrustedProxy unmaps IPv4-mapped IPv6 entries, because Go reports IPv4
+// peers in IPv4 form even on dual-stack listeners.
+func parseTrustedProxy(entry string) (netip.Prefix, bool) {
+	if !strings.Contains(entry, "/") {
+		addr, err := netip.ParseAddr(entry)
+		if err != nil || addr.Zone() != "" {
+			return netip.Prefix{}, false
+		}
+		addr = addr.Unmap()
+		return netip.PrefixFrom(addr, addr.BitLen()), true
+	}
+	prefix, err := netip.ParsePrefix(entry)
+	if err != nil {
+		return netip.Prefix{}, false
+	}
+	if prefix.Addr().Is4In6() && prefix.Bits() >= 96 {
+		prefix = netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-96)
+	}
+	return prefix.Masked(), true
 }
 
 func validateBootstrapUserIDs(ownerTwitchID, whitelistedUserIDs string) error {
