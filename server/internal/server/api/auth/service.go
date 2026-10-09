@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/befabri/replayvod/server/internal/ptr"
 	"github.com/befabri/replayvod/server/internal/repository"
+	"github.com/befabri/replayvod/server/internal/server/api/middleware"
 	"github.com/befabri/replayvod/server/internal/session"
 	"github.com/befabri/replayvod/server/internal/twitch"
 )
@@ -26,7 +28,8 @@ func (e *ErrLoginDenied) Error() string { return "auth: login denied: " + e.Reas
 
 type Config struct {
 	WhitelistEnabled bool
-	// OwnerTwitchID grants the owner role on login; the first user also becomes owner.
+	// OwnerTwitchID grants the owner role on login. When it is empty,
+	// ownership is claimed through OpenOwnerSetup.
 	OwnerTwitchID string
 }
 
@@ -36,6 +39,9 @@ type Service struct {
 	twitch     *twitch.Client
 	cfg        Config
 	log        *slog.Logger
+
+	setupMu   sync.Mutex
+	setupHash string
 }
 
 func New(repo repository.Repository, sm *session.Manager, tc *twitch.Client, cfg Config, log *slog.Logger) *Service {
@@ -146,10 +152,7 @@ func (s *Service) upsertOAuthUser(ctx context.Context, repo repository.Repositor
 	case err == nil:
 		u.Role = existing.Role
 	case errors.Is(err, repository.ErrNotFound):
-		u.Role, err = s.resolveRole(ctx, repo, u.ID)
-		if err != nil {
-			return nil, err
-		}
+		u.Role = s.resolveRole(u.ID)
 	default:
 		return nil, fmt.Errorf("lookup user: %w", err)
 	}
@@ -165,16 +168,11 @@ func (s *Service) upsertOAuthUser(ctx context.Context, repo repository.Repositor
 	return upserted, nil
 }
 
-func (s *Service) resolveRole(ctx context.Context, repo repository.Repository, twitchID string) (string, error) {
+// resolveRole never makes a new user owner unless OwnerTwitchID names them, so
+// the first sign-in to an empty server cannot claim it.
+func (s *Service) resolveRole(twitchID string) string {
 	if s.cfg.OwnerTwitchID != "" && twitchID == s.cfg.OwnerTwitchID {
-		return "owner", nil
+		return middleware.RoleOwner
 	}
-	users, err := repo.ListUsers(ctx)
-	if err != nil {
-		return "", fmt.Errorf("resolve initial user role: %w", err)
-	}
-	if len(users) == 0 {
-		return "owner", nil
-	}
-	return "viewer", nil
+	return middleware.RoleViewer
 }

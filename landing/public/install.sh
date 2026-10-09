@@ -263,9 +263,9 @@ compose_run() {
 
 compose_command_text() {
   if [ "$COMPOSE_BIN" = docker-compose ]; then
-    printf 'docker-compose --env-file server/.env --profile %s up -d' "$PROFILE"
+    printf 'docker-compose --env-file server/.env --profile %s %s' "$PROFILE" "$*"
   else
-    printf 'docker compose --env-file server/.env --profile %s up -d' "$PROFILE"
+    printf 'docker compose --env-file server/.env --profile %s %s' "$PROFILE" "$*"
   fi
 }
 
@@ -354,7 +354,7 @@ Fill these values in server/.env: TWITCH_CLIENT_ID, TWITCH_SECRET.
 
 Then run:
 
-  $(compose_command_text)
+  $(compose_command_text up -d)
 
 EOF
   exit 1
@@ -362,12 +362,12 @@ fi
 
 START_CONTAINERS=$(prompt_yes_no 'Start containers now' 1)
 if [ "$START_CONTAINERS" != 1 ]; then
-  printf 'ReplayVOD is ready. Start it with:\n\n  %s\n' "$(compose_command_text)" >&2
+  printf 'ReplayVOD is ready. Start it with:\n\n  %s\n' "$(compose_command_text up -d)" >&2
   exit 0
 fi
 
 if ! docker info >/dev/null 2>&1; then
-  printf 'ReplayVOD is ready, but the Docker daemon is not reachable. Start it with:\n\n  %s\n' "$(compose_command_text)" >&2
+  printf 'ReplayVOD is ready, but the Docker daemon is not reachable. Start it with:\n\n  %s\n' "$(compose_command_text up -d)" >&2
   exit 0
 fi
 
@@ -380,3 +380,6 @@ if [ -z "$base_url" ]; then
   base_url=http://localhost:8080
 fi
 printf '\nReplayVOD is starting at %s\n' "$base_url"
+if [ -z "$(get_env OWNER_TWITCH_ID)" ]; then
+  printf '\nClaim ownership with the one-time owner setup link in the server log:\n\n  %s\n' "$(compose_command_text logs "replayvod-$PROFILE")"
+fi

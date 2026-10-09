@@ -128,6 +128,11 @@ func SetupRouter(cfg *config.Config, repo repository.Repository, sessionMgr *ses
 	if recordings == nil || recordings.Media == nil {
 		panic("shared recording services required")
 	}
+	if raw, err := authSvc.OpenOwnerSetup(context.Background()); err != nil {
+		log.Error("Failed to open owner setup", "error", err)
+	} else if raw != "" {
+		log.Warn("Owner setup link: open it and sign in with Twitch to claim this server", "url", invite.New(repo, cfg.Env.FrontendURL, log).URL(raw))
+	}
 	storageGate := recordings.StorageHealth
 	streamOpts := []video.StreamHandlerOption{
 		video.WithPlaybackBuilder(playbackCache),

@@ -72,7 +72,9 @@ docker compose --env-file server/.env --profile sqlite up -d
 ```
 
 Open <http://localhost:8080> and sign in with Twitch. If `OWNER_TWITCH_ID` is
-empty, the first successful login becomes the owner.
+empty, the server logs a one-time owner setup link at startup. Find it with
+`docker compose --env-file server/.env --profile sqlite logs`, then open it and
+sign in to claim the server.
 
 To skip the `--profile` flag on every command, set `COMPOSE_PROFILES=sqlite`
 (or `=postgres`) in `server/.env`.

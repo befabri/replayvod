@@ -11,8 +11,11 @@ import (
 )
 
 // redeemInvite atomically claims the token, updates the account, and grants
-// whitelist access.
+// whitelist access. It also redeems the owner setup token.
 func (s *Service) redeemInvite(ctx context.Context, raw string, profile *repository.User) (*repository.User, error) {
+	if user, ok, err := s.claimOwnership(ctx, raw, profile); ok {
+		return user, err
+	}
 	tokenHash := invite.HashToken(raw)
 	var inv *repository.Invite
 	var user *repository.User

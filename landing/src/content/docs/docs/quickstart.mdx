@@ -67,7 +67,11 @@ If you're using a domain, replace `http://localhost:8080` with your site's URL, 
 
 ## 3. Sign in
 
-Open [http://localhost:8080](http://localhost:8080) and sign in with Twitch. The first successful sign-in becomes the owner unless you've set `OWNER_TWITCH_ID` to a specific account.
+Open [http://localhost:8080](http://localhost:8080) and sign in with Twitch. If you left `OWNER_TWITCH_ID` empty, claim ownership with the one-time owner setup link from the server log instead:
+
+```bash
+docker compose --env-file server/.env --profile sqlite logs replayvod-sqlite
+```
 
 For automatic recording, open **System → EventSub** and choose polling for a local setup. Restart the server if the dashboard asks you to. Polling checks Twitch for live streams without needing a public callback URL.
 

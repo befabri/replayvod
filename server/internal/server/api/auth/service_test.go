@@ -44,10 +44,10 @@ func newStubbedTwitch(t *testing.T, usersJSON string) *twitch.Client {
 
 const stubUserJSON = `{"data":[{"id":"twitch-1","login":"streamer","display_name":"Streamer","email":"s@example.com"}]}`
 
-func TestHandleOAuthCallback_FirstUserBecomesOwnerAndPersists(t *testing.T) {
+func TestHandleOAuthCallback_ConfiguredOwnerBecomesOwnerAndPersists(t *testing.T) {
 	ctx := context.Background()
 	repo := sqliteadapter.New(testdb.NewSQLiteDB(t))
-	s := New(repo, nil, newStubbedTwitch(t, stubUserJSON), Config{}, discardLog())
+	s := New(repo, nil, newStubbedTwitch(t, stubUserJSON), Config{OwnerTwitchID: "twitch-1"}, discardLog())
 
 	res, err := s.HandleOAuthCallback(ctx, "code", "https://app/callback", "verifier", "")
 	if err != nil {
@@ -57,7 +57,7 @@ func TestHandleOAuthCallback_FirstUserBecomesOwnerAndPersists(t *testing.T) {
 		t.Fatalf("user = %+v, want id twitch-1 / login streamer", res.User)
 	}
 	if res.User.Role != "owner" {
-		t.Fatalf("first-ever user role = %q, want owner", res.User.Role)
+		t.Fatalf("configured owner role = %q, want owner", res.User.Role)
 	}
 	if res.Tokens.AccessToken != "access-tok" || res.Tokens.RefreshToken != "refresh-tok" {
 		t.Fatalf("tokens = %+v, want access-tok/refresh-tok", res.Tokens)
@@ -397,48 +397,22 @@ func TestHandleOAuthCallback_LostRedemptionRaceKeepsExistingRole(t *testing.T) {
 	}
 }
 
-// fakeRoleRepo overrides only ListUsers; embedded methods panic if called.
-type fakeRoleRepo struct {
-	repository.Repository
-	users []repository.User
-	err   error
-}
-
-func (f fakeRoleRepo) ListUsers(context.Context) ([]repository.User, error) {
-	return f.users, f.err
-}
-
 func TestResolveRole(t *testing.T) {
-	oneUser := []repository.User{{}}
-
 	cases := []struct {
 		name          string
 		ownerTwitchID string
 		twitchID      string
-		users         []repository.User
-		listErr       error
 		want          string
 	}{
-		{"configured owner matches → owner", "owner-123", "owner-123", oneUser, nil, "owner"},
-		{"configured owner, other user, users exist → viewer", "owner-123", "rando-456", oneUser, nil, "viewer"},
-		{"no owner configured, first-ever user → owner", "", "first-1", nil, nil, "owner"},
-		{"no owner configured, later user → viewer", "", "later-2", oneUser, nil, "viewer"},
-		{"configured owner absent, other first user still bootstraps → owner", "owner-123", "rando-456", nil, nil, "owner"},
-		// A failed lookup must not grant ownership before the stored users can be checked.
-		{"ListUsers error → no role", "", "x", nil, errors.New("db down"), ""},
+		{"configured owner matches → owner", "owner-123", "owner-123", "owner"},
+		{"configured owner, other user → viewer", "owner-123", "rando-456", "viewer"},
+		// Ownership of an unclaimed server comes only from the setup link.
+		{"no owner configured → viewer", "", "first-1", "viewer"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			s := &Service{
-				repo: fakeRoleRepo{users: tc.users, err: tc.listErr},
-				cfg:  Config{OwnerTwitchID: tc.ownerTwitchID},
-				log:  slog.New(slog.NewTextHandler(io.Discard, nil)),
-			}
-			got, err := s.resolveRole(context.Background(), s.repo, tc.twitchID)
-			if !errors.Is(err, tc.listErr) {
-				t.Fatalf("resolveRole error = %v, want %v", err, tc.listErr)
-			}
-			if got != tc.want {
+			s := &Service{cfg: Config{OwnerTwitchID: tc.ownerTwitchID}}
+			if got := s.resolveRole(tc.twitchID); got != tc.want {
 				t.Fatalf("resolveRole(%q) = %q, want %q", tc.twitchID, got, tc.want)
 			}
 		})

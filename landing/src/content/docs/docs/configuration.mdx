@@ -47,7 +47,7 @@ SESSION_SECRET=...
 OWNER_TWITCH_ID=...
 ```
 
-`OWNER_TWITCH_ID` is optional. Set it to your numeric Twitch user ID to reserve ownership for your account, or leave it empty so the first successful sign-in becomes owner.
+`OWNER_TWITCH_ID` is optional. Set it to your numeric Twitch user ID to reserve ownership for your account. If you leave it empty, the server logs a one-time owner setup link at startup, and the account that signs in through it becomes owner.
 
 The installer generates `SESSION_SECRET`. For a manual install, generate it with `openssl rand -hex 32`. Back up this secret with the database: ReplayVOD uses it to encrypt account tokens and the connected Twitch playback session.
 

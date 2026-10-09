@@ -381,6 +381,7 @@ test_starts_with_default_sqlite_profile() {
   assert_env_value "$app/server/.env" PUBLIC_BASE_URL http://localhost:8080
   assert_file_contains "$dir/docker.log" '--profile sqlite pull' 'sqlite compose pull'
   assert_file_contains "$dir/docker.log" '--profile sqlite up -d' 'sqlite compose start'
+  assert_file_not_contains "$dir/stdout" 'owner setup link' 'configured owner skips setup link hint'
   pass 'starts complete install with default sqlite profile'
 }
 
@@ -398,8 +399,10 @@ test_owner_id_is_optional_non_interactive() {
 
   assert_eq "$status" 0 'optional owner status'
   assert_env_value "$app/server/.env" OWNER_TWITCH_ID ''
-  assert_file_contains "$dir/docker.log" '--profile sqlite pull' 'pulls image before first-login owner bootstrap'
-  assert_file_contains "$dir/docker.log" '--profile sqlite up -d' 'starts with first-login owner bootstrap'
+  assert_file_contains "$dir/docker.log" '--profile sqlite pull' 'pulls image before owner setup'
+  assert_file_contains "$dir/docker.log" '--profile sqlite up -d' 'starts before owner setup'
+  assert_file_contains "$dir/stdout" 'owner setup link' 'owner setup link hint'
+  assert_file_contains "$dir/stdout" '--profile sqlite logs replayvod-sqlite' 'owner setup link command'
   pass 'owner id is optional for non-interactive installs'
 }
 
