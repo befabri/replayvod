@@ -227,10 +227,11 @@ image also runs the command with `-check`, so a change in how the runner's
 Docker saves images fails the weekly historical job before a release depends
 on it.
 
-The upgrade job uses a Git diff filter, `tools/upgrade-changes`; documentation
-and landing changes do not trigger it. Release calls force full coverage
-regardless of the diff. Pull requests compare against their merge base,
-including deleted paths.
+Public CI picks its jobs from a Git diff, in `tools/ci-changes`. Documentation
+and landing changes do not trigger the upgrade job, and the server, dashboard,
+landing, and relay jobs each run only when a path they test changed. Release
+calls force full coverage regardless of the diff. Pull requests compare against
+their merge base, including deleted paths.
 
 Database snapshots, image provenance, container inspection, application logs,
 and test output are retained as CI artifacts, including on failure. Snapshots

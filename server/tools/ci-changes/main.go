@@ -1,5 +1,5 @@
-// Command upgrade-changes decides whether a change set needs the Docker upgrade
-// checks and appends the answer to GITHUB_OUTPUT as upgrade=true or false.
+// Command ci-changes decides which CI jobs a change set needs and appends the
+// answers to GITHUB_OUTPUT, one job=true or job=false line per job.
 package main
 
 import (
@@ -32,37 +32,77 @@ func run() error {
 		return err
 	}
 	defer output.Close()
-	_, err = fmt.Fprintf(output, "upgrade=%t\n", needed)
+	_, err = fmt.Fprintf(output, "upgrade=%t\nserver=%t\ndashboard=%t\nlanding=%t\nrelay=%t\n",
+		needed.upgrade, needed.server, needed.dashboard, needed.landing, needed.relay)
 	return err
 }
 
+// jobs are the CI jobs a change set can need.
+type jobs struct {
+	upgrade, server, dashboard, landing, relay bool
+}
+
+var everything = jobs{upgrade: true, server: true, dashboard: true, landing: true, relay: true}
+
 // decide fails open: a release scope or a missing base commit checks everything.
-func decide(scope, base, head string, pullRequest bool) (bool, error) {
+func decide(scope, base, head string, pullRequest bool) (jobs, error) {
 	if scope != "latest" && scope != "full" {
-		return false, fmt.Errorf("unknown upgrade scope %q", scope)
+		return jobs{}, fmt.Errorf("unknown upgrade scope %q", scope)
 	}
 	if scope == "full" || strings.Trim(base, "0") == "" {
-		return true, nil
+		return everything, nil
 	}
 	if _, err := git("rev-parse", "--verify", "--quiet", base+"^{commit}"); err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
-			fmt.Fprintln(os.Stderr, "Base commit is unavailable; running upgrade checks.")
-			return true, nil
+			fmt.Fprintln(os.Stderr, "Base commit is unavailable; running every job.")
+			return everything, nil
 		}
-		return false, err
+		return jobs{}, err
 	}
 	paths, err := changedPaths(base, head, pullRequest)
 	if err != nil {
-		return false, err
+		return jobs{}, err
 	}
-	return upgradeNeeded(paths), nil
+	return neededJobs(paths), nil
+}
+
+// neededJobs maps changed paths to the jobs whose result they can change.
+func neededJobs(paths []string) jobs {
+	needed := jobs{upgrade: upgradeNeeded(paths)}
+	for _, path := range paths {
+		switch {
+		case strings.HasPrefix(path, ".github/workflows/"), strings.HasPrefix(path, ".github/actions/"):
+			return everything
+		case strings.HasPrefix(path, "landing/"):
+			needed.landing = true
+		case strings.HasPrefix(path, "relay/"):
+			needed.relay = true
+		case documentation(path):
+		case strings.HasPrefix(path, "server/"):
+			// A dashboard browser test runs the server's subscription handler.
+			needed.server, needed.dashboard = true, true
+		case strings.HasPrefix(path, "dashboard/"):
+			needed.dashboard = true
+			// The server job checks the committed tRPC bindings for drift.
+			if strings.HasPrefix(path, "dashboard/src/api/generated/") {
+				needed.server = true
+			}
+		}
+	}
+	return needed
+}
+
+// documentation reports whether path is prose that no server or dashboard
+// check reads.
+func documentation(path string) bool {
+	return strings.HasSuffix(path, ".md") || strings.HasPrefix(path, "server/docs/") || strings.HasPrefix(path, "dashboard/docs/")
 }
 
 // upgradeNeeded reports whether any path can change the image or its checks.
 func upgradeNeeded(paths []string) bool {
 	for _, path := range paths {
-		if strings.HasSuffix(path, ".md") || strings.HasPrefix(path, "server/docs/") || strings.HasPrefix(path, "dashboard/docs/") {
+		if documentation(path) {
 			continue
 		}
 		switch path {

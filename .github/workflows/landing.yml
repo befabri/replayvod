@@ -36,23 +36,29 @@ permissions:
   contents: read
 
 jobs:
+  # Every other job runs only when the change set can alter its result. A
+  # release calls this workflow with the full scope, which runs them all.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      upgrade: ${{ steps.paths.outputs.upgrade }}
+      upgrade: ${{ steps.jobs.outputs.upgrade }}
+      server: ${{ steps.jobs.outputs.server }}
+      dashboard: ${{ steps.jobs.outputs.dashboard }}
+      landing: ${{ steps.jobs.outputs.landing }}
+      relay: ${{ steps.jobs.outputs.relay }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - uses: ./.github/actions/setup-go
-      - id: paths
+      - id: jobs
         working-directory: server
         env:
           UPGRADE_SCOPE: ${{ inputs.upgrade_scope || 'latest' }}
           UPGRADE_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           UPGRADE_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: go run ./tools/upgrade-changes
+        run: go run ./tools/ci-changes
 
   upgrade:
     needs: changes
@@ -62,6 +68,8 @@ jobs:
       scope: ${{ inputs.upgrade_scope || 'latest' }}
 
   landing:
+    needs: changes
+    if: needs.changes.outputs.landing == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -80,6 +88,8 @@ jobs:
       - run: npm run test:install
 
   relay:
+    needs: changes
+    if: needs.changes.outputs.relay == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -96,6 +106,8 @@ jobs:
       - run: npm test
 
   dashboard:
+    needs: changes
+    if: needs.changes.outputs.dashboard == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     defaults:
@@ -122,6 +134,8 @@ jobs:
       - run: npm run test:e2e
 
   server:
+    needs: changes
+    if: needs.changes.outputs.server == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     defaults:
@@ -155,6 +169,8 @@ jobs:
   # Tests that need tooling beyond the Go toolchain run here, apart from the
   # unit job, because installing and starting that tooling is slower.
   server-integration:
+    needs: changes
+    if: needs.changes.outputs.server == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     defaults:

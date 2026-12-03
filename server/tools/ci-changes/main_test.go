@@ -24,11 +24,36 @@ func TestUpgradeNeeded(t *testing.T) {
 	}
 }
 
+func TestNeededJobs(t *testing.T) {
+	for _, tc := range []struct {
+		paths []string
+		want  jobs
+	}{
+		{nil, jobs{}},
+		{[]string{"README.md", "LICENSE", "Taskfile.yml"}, jobs{}},
+		{[]string{"server/README.md", "server/docs/example.toml", "dashboard/README.md"}, jobs{}},
+		{[]string{"landing/src/content/docs/docs/install.mdx"}, jobs{landing: true}},
+		{[]string{"landing/README.md"}, jobs{landing: true}},
+		{[]string{"relay/src/index.ts"}, jobs{relay: true}},
+		{[]string{"Dockerfile"}, jobs{upgrade: true}},
+		{[]string{"server/internal/server/api/subscriptions/sse.go"}, jobs{upgrade: true, server: true, dashboard: true}},
+		{[]string{"dashboard/src/routes/index.tsx"}, jobs{upgrade: true, dashboard: true}},
+		{[]string{"dashboard/src/api/generated/trpc.ts"}, jobs{upgrade: true, server: true, dashboard: true}},
+		{[]string{"landing/public/install.sh", "relay/package.json"}, jobs{landing: true, relay: true}},
+		{[]string{"README.md", ".github/workflows/landing.yml"}, everything},
+		{[]string{".github/actions/setup-go/action.yml"}, everything},
+	} {
+		if got := neededJobs(tc.paths); got != tc.want {
+			t.Errorf("%v: got %+v, want %+v", tc.paths, got, tc.want)
+		}
+	}
+}
+
 func TestDecideFailsOpenWithoutABase(t *testing.T) {
 	for _, tc := range []struct{ scope, base string }{{"latest", ""}, {"latest", strings.Repeat("0", 40)}, {"full", "unavailable"}} {
 		needed, err := decide(tc.scope, tc.base, "HEAD", false)
-		if err != nil || !needed {
-			t.Errorf("scope %q base %q: needed %t, %v", tc.scope, tc.base, needed, err)
+		if err != nil || needed != everything {
+			t.Errorf("scope %q base %q: needed %+v, %v", tc.scope, tc.base, needed, err)
 		}
 	}
 	if _, err := decide("typo", "", "HEAD", false); err == nil {
@@ -62,8 +87,8 @@ func TestChangedPathsComparePullRequestsAgainstTheMergeBase(t *testing.T) {
 	initial := run("rev-parse", "HEAD")
 	for _, pullRequest := range []bool{false, true} {
 		needed, err := decide("latest", strings.Repeat("1", 40), "HEAD", pullRequest)
-		if err != nil || !needed {
-			t.Fatalf("unavailable base after history rewrite: needed %t, %v", needed, err)
+		if err != nil || needed != everything {
+			t.Fatalf("unavailable base after history rewrite: needed %+v, %v", needed, err)
 		}
 	}
 	if _, err := decide("latest", initial, "missing-head", false); err == nil {
