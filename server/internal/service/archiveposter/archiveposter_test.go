@@ -438,18 +438,20 @@ func TestBackfill_ResumesPastArchivesThatExhaustTheDeadline(t *testing.T) {
 	svc := New(NewStore(repo, mediatest.New(t, repo, store, readyFunc(func(context.Context) error { return nil }), nil), slow.Client(), slog.New(slog.DiscardHandler)), repo, helix, slog.New(slog.DiscardHandler))
 	svc.pageSize = 1
 
-	run := func() (Report, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	run := func(deadline time.Duration) (Report, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), deadline)
 		defer cancel()
 		return svc.Backfill(ctx)
 	}
 	for i := range 2 {
-		report, err := run()
+		report, err := run(150 * time.Millisecond)
 		if err != nil || report.Complete || report.Checked != 1 {
 			t.Fatalf("run %d cut by the deadline = %+v, %v; want progress reported as success", i+1, report, err)
 		}
 	}
-	report, err := run()
+	// Storing the poster syncs to disk, which on a slow disk outlasts the
+	// deadline that cut the hung downloads above.
+	report, err := run(10 * time.Second)
 	if err != nil || !report.Complete || report.Stored != 1 {
 		t.Fatalf("third run = %+v, %v; want the fast archive stored and the list finished", report, err)
 	}
