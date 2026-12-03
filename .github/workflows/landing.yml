@@ -113,7 +113,11 @@ jobs:
           cache-dependency-path: dashboard/package-lock.json
       - run: npm ci
       - run: npm test
-      - run: npx playwright install --with-deps chromium
+      - uses: ./.github/actions/install-packages
+        with:
+          name: playwright
+          run: npx playwright install --with-deps chromium
+          working-directory: dashboard
       - run: npm run test:storybook
       - run: npm run test:e2e
 
@@ -165,7 +169,10 @@ jobs:
       - name: Integration tests (testcontainers)
         run: go test -tags integration -count=1 ./...
       - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+        uses: ./.github/actions/install-packages
+        with:
+          name: ffmpeg
+          run: sudo apt-get update && sudo apt-get install -y ffmpeg
       # Real ffmpeg/ffprobe integration tests (build tag `ffmpeg`) — the
       # only coverage that catches ffmpeg argv regressions and exercises
       # the full Service.run part-split / resume pipeline end to end.

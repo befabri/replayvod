@@ -1,0 +1,41 @@
+name: Install system packages
+description: Run an install command, keeping the packages it downloads between runs so a slow mirror cannot stall the job
+inputs:
+  name:
+    description: Names the calling job's package set in the cache.
+    required: true
+  run:
+    description: Command that installs the packages.
+    required: true
+  working-directory:
+    description: Directory to run the command in.
+    default: .
+runs:
+  using: composite
+  steps:
+    - id: image
+      shell: bash
+      run: |
+        sudo chmod a+w /var/cache/apt/archives
+        echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
+    - id: packages
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: /var/cache/apt/archives/*.deb
+        key: apt-${{ inputs.name }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.version }}
+        restore-keys: |
+          apt-${{ inputs.name }}-${{ runner.os }}-${{ runner.arch }}-
+    - shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        INSTALL: ${{ inputs.run }}
+      run: |
+        bash -euo pipefail -c "$INSTALL"
+        sudo apt-get autoclean
+    # Saved here rather than at the end of the job, so a later failure does not
+    # throw the downloads away.
+    - if: steps.packages.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: /var/cache/apt/archives/*.deb
+        key: ${{ steps.packages.outputs.cache-primary-key }}
