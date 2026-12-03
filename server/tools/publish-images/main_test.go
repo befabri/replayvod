@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/registry"
+	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/empty"
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
@@ -30,6 +31,11 @@ var revision = strings.Repeat("a", 40)
 type archive struct {
 	revision, platform, missingLabel string
 	payload                          []byte
+	// manifest saves the archive as Docker's containerd image store does, with
+	// the image ID naming an OCI manifest: "saved" for the tested image,
+	// "foreign" for another image's, "mislabelled" for one stored under a
+	// digest its bytes do not hash to.
+	manifest string
 }
 
 func fixtureLabels(rev string) map[string]string {
@@ -42,7 +48,7 @@ func fixtureLabels(rev string) map[string]string {
 }
 
 // writeArchive saves a synthetic tested image as the upgrade job would and
-// returns its image ID and labels.
+// returns its config digest and labels.
 func writeArchive(t *testing.T, dir, arch string, a archive) (string, map[string]string) {
 	t.Helper()
 	if a.revision == "" {
@@ -76,10 +82,45 @@ func writeArchive(t *testing.T, dir, arch string, a archive) (string, map[string
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, arch+".id"), []byte(id.String()+"\n"), 0o600); err != nil {
+	saved := id.String()
+	if a.manifest != "" {
+		saved = addManifest(t, filepath.Join(dir, arch+".tar"), img, a.manifest)
+	}
+	if err := os.WriteFile(filepath.Join(dir, arch+".id"), []byte(saved+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return id.String(), labels
+}
+
+// addManifest stores an OCI manifest for img in the archive and returns the
+// image ID the containerd image store would report for it.
+func addManifest(t *testing.T, path string, img v1.Image, kind string) string {
+	t.Helper()
+	manifest, err := img.Manifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest = manifest.DeepCopy()
+	manifest.MediaType = types.OCIManifestSchema1
+	if kind == "foreign" {
+		manifest.Config.Digest = v1.Hash{Algorithm: "sha256", Hex: strings.Repeat("c", 64)}
+	}
+	data, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, _, err := v1.SHA256(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kind == "mislabelled" {
+		digest = v1.Hash{Algorithm: "sha256", Hex: strings.Repeat("d", 64)}
+	}
+	entries, order := readArchive(t, path)
+	blob := "blobs/sha256/" + digest.Hex
+	entries[blob] = data
+	writeEntries(t, path, entries, append(order, blob))
+	return digest.String()
 }
 
 func parseReference(t *testing.T, s string) name.Reference {
@@ -189,6 +230,43 @@ func TestPublishAssemblesTestedImagesWithoutIntermediateTags(t *testing.T) {
 	}
 }
 
+func TestPublishAcceptsImagesSavedByTheContainerdImageStore(t *testing.T) {
+	image := newRegistry(t) + "/release"
+	dir := t.TempDir()
+	expected := map[string]string{}
+	for _, arch := range architectures {
+		expected[arch], _ = writeArchive(t, dir, arch, archive{manifest: "saved"})
+	}
+	index, err := publish(context.Background(), dir, image, revision, []string{image + ":latest"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := remote.Index(parseReference(t, index))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := list.IndexManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest.Manifests) != len(architectures) {
+		t.Fatalf("index manifest: %+v", manifest)
+	}
+	for _, desc := range manifest.Manifests {
+		img, err := list.Image(desc.Digest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := img.ConfigName()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if arch := desc.Platform.Architecture; id.String() != expected[arch] {
+			t.Fatalf("%s image ID changed: %s, want %s", arch, id, expected[arch])
+		}
+	}
+}
+
 func TestPublishRejectsIncompleteArchivesBeforeAnyWrite(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
@@ -200,6 +278,8 @@ func TestPublishRejectsIncompleteArchivesBeforeAnyWrite(t *testing.T) {
 		{"wrong platform", &archive{platform: "amd64"}},
 		{"missing label", &archive{missingLabel: "licenses"}},
 		{"corrupt layer", &archive{payload: []byte("corrupted fixture")}},
+		{"foreign manifest", &archive{manifest: "foreign"}},
+		{"mislabelled manifest", &archive{manifest: "mislabelled"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			host := newRegistry(t)
@@ -241,6 +321,19 @@ func TestPublishValidatesTagsBeforeReadingArchives(t *testing.T) {
 // its digest no longer matches the manifest.
 func corruptLayer(t *testing.T, path string) {
 	t.Helper()
+	entries, order := readArchive(t, path)
+	var manifest []struct{ Layers []string }
+	if err := json.Unmarshal(entries["manifest.json"], &manifest); err != nil {
+		t.Fatal(err)
+	}
+	layer := manifest[0].Layers[0]
+	entries[layer] = bytes.Replace(entries[layer], []byte("recording"), []byte("corrupted"), 1)
+	writeEntries(t, path, entries, order)
+}
+
+// readArchive returns the archive's entries and the order they appear in.
+func readArchive(t *testing.T, path string) (map[string][]byte, []string) {
+	t.Helper()
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -263,12 +356,12 @@ func corruptLayer(t *testing.T, path string) {
 		entries[header.Name] = content
 		order = append(order, header.Name)
 	}
-	var manifest []struct{ Layers []string }
-	if err := json.Unmarshal(entries["manifest.json"], &manifest); err != nil {
-		t.Fatal(err)
-	}
-	layer := manifest[0].Layers[0]
-	entries[layer] = bytes.Replace(entries[layer], []byte("recording"), []byte("corrupted"), 1)
+	return entries, order
+}
+
+// writeEntries replaces the archive with entries in the given order.
+func writeEntries(t *testing.T, path string, entries map[string][]byte, order []string) {
+	t.Helper()
 	var out bytes.Buffer
 	writer := tar.NewWriter(&out)
 	for _, name := range order {

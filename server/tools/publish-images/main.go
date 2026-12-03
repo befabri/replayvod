@@ -5,9 +5,12 @@
 package main
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -130,7 +133,12 @@ func inspectArchive(path, expectedID, arch, revision string) (v1.Image, error) {
 		return nil, err
 	}
 	if id.String() != expectedID {
-		return nil, fmt.Errorf("%s: image ID differs from the tested image", path)
+		// Docker's containerd image store names an image by its manifest
+		// digest, where the classic store named it by its config digest.
+		config, err := manifestConfig(path, expectedID)
+		if err != nil || config != id {
+			return nil, fmt.Errorf("%s: image ID differs from the tested image", path)
+		}
 	}
 	config, err := img.ConfigFile()
 	if err != nil {
@@ -152,4 +160,48 @@ func inspectArchive(path, expectedID, arch, revision string) (v1.Image, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return img, nil
+}
+
+// maxManifestBytes is the largest image manifest registries accept.
+const maxManifestBytes = 4 << 20
+
+// manifestConfig returns the config digest of the image manifest the archive
+// stores under digest. It fails when the archive holds no such manifest or
+// the stored bytes do not hash to digest.
+func manifestConfig(path, digest string) (v1.Hash, error) {
+	want, err := v1.NewHash(digest)
+	if err != nil {
+		return v1.Hash{}, err
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return v1.Hash{}, err
+	}
+	defer file.Close()
+	blob := "blobs/" + want.Algorithm + "/" + want.Hex
+	reader := tar.NewReader(file)
+	for {
+		header, err := reader.Next()
+		if err != nil {
+			return v1.Hash{}, err
+		}
+		if filepath.ToSlash(filepath.Clean(header.Name)) != blob {
+			continue
+		}
+		data, err := io.ReadAll(io.LimitReader(reader, maxManifestBytes+1))
+		if err != nil {
+			return v1.Hash{}, err
+		}
+		if len(data) > maxManifestBytes {
+			return v1.Hash{}, errors.New("manifest is too large")
+		}
+		if got, _, err := v1.SHA256(bytes.NewReader(data)); err != nil || got != want {
+			return v1.Hash{}, errors.New("manifest does not match its digest")
+		}
+		manifest, err := v1.ParseManifest(bytes.NewReader(data))
+		if err != nil {
+			return v1.Hash{}, err
+		}
+		return manifest.Config.Digest, nil
+	}
 }
