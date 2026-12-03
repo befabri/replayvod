@@ -40,7 +40,7 @@ interact with billing and tokens — the recorder itself never sees those.
 - **Tailwind CSS v4** via `@tailwindcss/vite`
 - **TypeScript** in strict mode
 - **Prettier** for formatting
-- Node ≥ 22.19
+- Node ≥ 22.23.4
 
 Static-only — no SSR, no adapter.
 
