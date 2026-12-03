@@ -2,6 +2,9 @@
 // release repository and assembles their multi-platform tags. Every archive is
 // validated before the first registry write, and manifests are pushed by digest
 // so no intermediate tag ever appears on the package.
+//
+// With -check it validates one architecture's archive and writes nothing, so
+// the job that saves an image learns at once whether a release could publish it.
 package main
 
 import (
@@ -9,11 +12,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/google/go-containerregistry/pkg/authn"
@@ -33,9 +38,22 @@ var architectures = []string{"amd64", "arm64"}
 var ociLabels = []string{"created", "title", "description", "licenses", "url", "source", "revision", "version"}
 
 func main() {
+	check := flag.String("check", "", "validate the archive saved for this architecture without publishing")
+	flag.Parse()
 	artifacts := os.Getenv("UPGRADE_IMAGES")
 	if artifacts == "" {
 		artifacts = "/tmp/upgrade-images"
+	}
+	if *check != "" {
+		if !slices.Contains(architectures, *check) {
+			fmt.Fprintf(os.Stderr, "unknown architecture %q\n", *check)
+			os.Exit(1)
+		}
+		if _, err := loadTested(artifacts, *check, os.Getenv("GITHUB_SHA")); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
 	}
 	var tags []string
 	for _, tag := range strings.Split(os.Getenv("RELEASE_TAGS"), "\n") {
@@ -78,11 +96,7 @@ func publish(ctx context.Context, artifacts, image, revision string, tags []stri
 	var images []v1.Image
 	var addenda []mutate.IndexAddendum
 	for _, arch := range architectures {
-		expected, err := os.ReadFile(filepath.Join(artifacts, arch+".id"))
-		if err != nil {
-			return "", err
-		}
-		img, err := inspectArchive(filepath.Join(artifacts, arch+".tar"), strings.TrimSpace(string(expected)), arch, revision)
+		img, err := loadTested(artifacts, arch, revision)
 		if err != nil {
 			return "", err
 		}
@@ -119,6 +133,15 @@ func publish(ctx context.Context, artifacts, image, revision string, tags []stri
 		return "", err
 	}
 	return image + "@" + digest.String(), nil
+}
+
+// loadTested returns the image the upgrade job saved for arch under artifacts.
+func loadTested(artifacts, arch, revision string) (v1.Image, error) {
+	expected, err := os.ReadFile(filepath.Join(artifacts, arch+".id"))
+	if err != nil {
+		return nil, err
+	}
+	return inspectArchive(filepath.Join(artifacts, arch+".tar"), strings.TrimSpace(string(expected)), arch, revision)
 }
 
 // inspectArchive loads the tested image for arch and rejects anything but the

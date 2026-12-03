@@ -222,7 +222,10 @@ Publication is the `tools/publish-images` command, which uses the container
 registry library directly rather than an installed client. Its tests run an
 in-memory registry under the normal `go test ./...` and verify both platforms,
 unchanged image IDs and labels, repeated publication, and the absence of extra
-tags. A corrupt layer must block all registry writes.
+tags. A corrupt layer must block all registry writes. Each job that exports an
+image also runs the command with `-check`, so a change in how the runner's
+Docker saves images fails the weekly historical job before a release depends
+on it.
 
 The upgrade job uses a Git diff filter, `tools/upgrade-changes`; documentation
 and landing changes do not trigger it. Release calls force full coverage

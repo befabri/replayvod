@@ -57,6 +57,15 @@ jobs:
           mkdir -p /tmp/upgrade-image
           docker image inspect --format '{{.Id}}' "replayvod:upgrade-$UPGRADE_ARCH" > "/tmp/upgrade-image/$UPGRADE_ARCH.id"
           docker save -o "/tmp/upgrade-image/$UPGRADE_ARCH.tar" "replayvod:upgrade-$UPGRADE_ARCH"
+      # A runner image update can change how Docker saves an image. Checking
+      # here lets the weekly run report that before a release depends on it.
+      - name: Check the saved image can be published
+        if: inputs.scope == 'full'
+        working-directory: server
+        env:
+          UPGRADE_IMAGES: /tmp/upgrade-image
+          UPGRADE_ARCH: ${{ matrix.arch }}
+        run: go run ./tools/publish-images -check "$UPGRADE_ARCH"
       - name: Retain tested image for publication
         if: inputs.scope == 'full'
         uses: actions/upload-artifact@v4
