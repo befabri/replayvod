@@ -4,7 +4,7 @@
 # are gitignored (regeneratable from the Go tRPC procedures), so the build must
 # produce them rather than rely on a checked-in copy. Architecture-independent,
 # so it runs once on the native build platform.
-FROM --platform=$BUILDPLATFORM golang:1.26.9-alpine3.23@sha256:96123126ac58e910f4dd3619a8901e2fb6d1ad84b59b1232cac7c9ea65a8f888 AS gen
+FROM --platform=$BUILDPLATFORM golang:1.26.11-alpine3.23@sha256:23f198931d4bd83b4f5a613bd75656257ae8bf832dcbc2db80e1050b5219ca2a AS gen
 
 WORKDIR /src
 COPY server/go.mod server/go.sum ./
@@ -40,7 +40,7 @@ RUN npm run build
 # Build the Go binary on the native build platform and cross-compile to the
 # target arch. CGO is disabled (pure-Go deps), so this is just a GOARCH switch
 # and stays fast even when targeting arm64 from an amd64 host.
-FROM --platform=$BUILDPLATFORM golang:1.26.9-alpine3.23@sha256:96123126ac58e910f4dd3619a8901e2fb6d1ad84b59b1232cac7c9ea65a8f888 AS go-builder
+FROM --platform=$BUILDPLATFORM golang:1.26.11-alpine3.23@sha256:23f198931d4bd83b4f5a613bd75656257ae8bf832dcbc2db80e1050b5219ca2a AS go-builder
 
 WORKDIR /src
 COPY server/go.mod server/go.sum ./

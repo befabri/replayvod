@@ -1,3 +1,3 @@
-FROM golang:1.26.9-alpine3.23@sha256:96123126ac58e910f4dd3619a8901e2fb6d1ad84b59b1232cac7c9ea65a8f888
+FROM golang:1.26.11-alpine3.23@sha256:23f198931d4bd83b4f5a613bd75656257ae8bf832dcbc2db80e1050b5219ca2a
 RUN apk add --no-cache build-base git docker-cli
 ENV GOTOOLCHAIN=local GOPATH=/workspace/.offtest-home/go
