@@ -40,10 +40,7 @@ jobs:
           merge-multiple: true
           path: /tmp/upgrade-images
 
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
+      - uses: ./.github/actions/setup-go
 
       - name: Log in to GHCR
         uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0

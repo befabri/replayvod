@@ -45,10 +45,7 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           fetch-depth: 0
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
+      - uses: ./.github/actions/setup-go
       - id: paths
         working-directory: server
         env:
@@ -106,10 +103,9 @@ jobs:
         working-directory: dashboard
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: ./.github/actions/setup-go
         with:
-          go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
+          cache: dashboard
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -129,10 +125,9 @@ jobs:
         working-directory: server
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: ./.github/actions/setup-go
         with:
-          go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
+          cache: server
       - run: go vet ./...
       - name: Server tests and race detection
         run: go test -race -count=1 ./...
@@ -169,10 +164,9 @@ jobs:
         working-directory: server
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: ./.github/actions/setup-go
         with:
-          go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
+          cache: integration
       # Testcontainers boots Postgres and Garage for storage/relay e2e coverage.
       # Keep this separate from the fast unit job because container startup is slower.
       - name: Integration tests (testcontainers)

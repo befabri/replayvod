@@ -1,0 +1,25 @@
+name: Set up Go
+description: Install the Go toolchain the server pins, with a build cache of the calling job's own
+inputs:
+  cache:
+    description: Name of the calling job's cache. Leave empty to run without one.
+    default: ''
+runs:
+  using: composite
+  steps:
+    - id: go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: server/go.mod
+        # setup-go keys its cache on go.sum alone, so the quickest job saved a
+        # near-empty cache and every other job restored that instead of its own.
+        cache: false
+    - if: inputs.cache != ''
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ steps.go.outputs.GOMODCACHE }}
+          ${{ steps.go.outputs.GOCACHE }}
+        key: go-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache }}-${{ hashFiles('server/go.sum') }}
+        restore-keys: |
+          go-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache }}-
